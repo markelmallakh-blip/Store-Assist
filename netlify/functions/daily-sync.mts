@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 
 /**
- * Netlify scheduled function: once a day, re-sync every order touched in the last 26 hours
- * (safety net in case a Shopify webhook was missed). It calls the app's own /api/cron/sync.
+ * Netlify scheduled function, once a day:
+ * - re-sync every order touched in the last 26 hours (safety net in case a Shopify webhook was missed): /api/cron/sync
+ * - refresh competitor prices on the Market price page: /api/cron/market
  * The token matches `cronSecret` in src/lib/config.ts.
  */
 export default async () => {
@@ -13,8 +14,13 @@ export default async () => {
     console.log("daily-sync skipped: site URL or Shopify secret not configured");
     return;
   }
-  const res = await fetch(`${base}/api/cron/sync`, { headers: { authorization: `Bearer ${token}` } });
-  console.log("daily-sync", res.status, (await res.text()).slice(0, 500));
+  const headers = { authorization: `Bearer ${token}` };
+  const [orders, market] = await Promise.allSettled([
+    fetch(`${base}/api/cron/sync`, { headers }).then(async (r) => `${r.status} ${(await r.text()).slice(0, 500)}`),
+    fetch(`${base}/api/cron/market`, { headers }).then(async (r) => `${r.status} ${(await r.text()).slice(0, 500)}`),
+  ]);
+  console.log("daily-sync orders", orders.status === "fulfilled" ? orders.value : orders.reason);
+  console.log("daily-sync market", market.status === "fulfilled" ? market.value : market.reason);
 };
 
 // 01:00 UTC = 03:00/04:00 Cairo.

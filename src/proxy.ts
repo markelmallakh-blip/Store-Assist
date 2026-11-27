@@ -4,6 +4,8 @@ import { SESSION_COOKIE, verifySessionToken } from "@/lib/auth";
 // Everything is behind the admin password except the login page, Shopify webhooks and the cron hook
 // (those verify their own signatures).
 export function proxy(request: NextRequest) {
+  // Local `next dev` skips the password screen; production builds always require it.
+  if (process.env.NODE_ENV === "development") return NextResponse.next();
   if (verifySessionToken(request.cookies.get(SESSION_COOKIE)?.value)) return NextResponse.next();
 
   if (request.nextUrl.pathname.startsWith("/api/")) {

@@ -37,6 +37,18 @@ export const IconBox = (p: P) => (
     <path d="M3 7.5 12 12l9-4.5M12 12v9" />
   </Svg>
 );
+export const IconTag = (p: P) => (
+  <Svg {...p}>
+    <path d="M3 12V4h8l10 10-8 8z" />
+    <circle cx="7.5" cy="8.5" r="1.5" />
+  </Svg>
+);
+export const IconBulb = (p: P) => (
+  <Svg {...p}>
+    <path d="M9 18h6M10 21h4" />
+    <path d="M12 3a6 6 0 0 0-3.5 10.9c.6.4 1 1.1 1 1.8V16h5v-.3c0-.7.4-1.4 1-1.8A6 6 0 0 0 12 3z" />
+  </Svg>
+);
 export const IconLayers = (p: P) => (
   <Svg {...p}>
     <path d="m12 3 9 5-9 5-9-5z" />

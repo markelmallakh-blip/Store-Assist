@@ -2,12 +2,14 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { IconBox, IconCamera, IconHome, IconLayers, IconSettings } from "./icons";
+import { IconBox, IconCamera, IconHome, IconLayers, IconBulb, IconSettings, IconTag } from "./icons";
 
-const NAV = [
+const NAV: { href: string; label: string; short?: string; Icon: (p: { className?: string }) => React.ReactNode }[] = [
   { href: "/", label: "Today", Icon: IconHome },
   { href: "/purchase", label: "Purchase", Icon: IconCamera },
   { href: "/products", label: "Products", Icon: IconBox },
+  { href: "/market", label: "Market price", short: "Market", Icon: IconTag },
+  { href: "/recommendations", label: "Recommendations", short: "Ideas", Icon: IconBulb },
   { href: "/bundles", label: "Bundles", Icon: IconLayers },
   { href: "/settings", label: "Settings", Icon: IconSettings },
 ];
@@ -46,15 +48,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <main className="pb-safe mx-auto max-w-6xl px-4 pt-4 md:pt-6">{children}</main>
 
       <nav className="bottom-safe fixed inset-x-0 bottom-0 z-30 border-t border-line bg-surface/90 backdrop-blur md:hidden">
-        <div className="grid grid-cols-5">
-          {NAV.map(({ href, label, Icon }) => (
+        <div className="grid grid-cols-7">
+          {NAV.map(({ href, label, short, Icon }) => (
             <Link
               key={href}
               href={href}
               className={`flex flex-col items-center gap-0.5 py-2 text-[11px] ${active(href) ? "text-neon" : "text-fg-muted"}`}
             >
               <Icon className={`size-6 ${active(href) ? "stroke-[2.2]" : ""}`} />
-              {label}
+              {short ?? label}
             </Link>
           ))}
         </div>
