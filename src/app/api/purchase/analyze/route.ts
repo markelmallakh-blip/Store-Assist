@@ -9,7 +9,7 @@ const TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
 type ImageType = (typeof TYPES)[number];
 
 export const POST = handle(async (request: Request) => {
-  if (!receiptReady()) throw new Error("Reading photos needs an AI key (OpenAI or Claude). Add it in Settings → Receipt reading.");
+  if (!receiptReady()) throw new Error("Reading photos needs an AI key (ANTHROPIC_API_KEY or OPENAI_API_KEY) in Netlify → Environment variables.");
   const { images } = (await request.json()) as { images: { data: string; mediaType: string }[] };
   if (!Array.isArray(images) || !images.length) throw new Error("Add at least one photo");
   if (images.length > 6) throw new Error("Up to 6 photos at a time");

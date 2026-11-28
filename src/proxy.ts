@@ -1,7 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { SESSION_COOKIE, verifySessionToken } from "@/lib/auth";
 
-// Everything is behind the admin password except the login page, Shopify webhooks and the cron hook
+// Everything is behind the admin password except the login page, Shopify webhooks, the cron hook
+// and generated marketing images under /media (Shopify and Meta download those)
 // (those verify their own signatures).
 export function proxy(request: NextRequest) {
   // Local `next dev` skips the password screen; production builds always require it.
@@ -19,6 +20,6 @@ export function proxy(request: NextRequest) {
 
 export const config = {
   matcher: [
-    "/((?!login|api/auth|api/webhooks|api/cron|_next/static|_next/image|favicon.ico|icon.svg|apple-icon|manifest.webmanifest).*)",
+    "/((?!login|media/|api/auth|api/webhooks|api/cron|_next/static|_next/image|favicon.ico|icon.svg|apple-icon|manifest.webmanifest).*)",
   ],
 };

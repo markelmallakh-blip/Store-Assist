@@ -32,120 +32,6 @@ type Status = {
   receiptModel: string;
 };
 
-type AiProvider = "openai" | "claude";
-const AI_INFO: Record<AiProvider, { label: string; keyUrl: string; keyHelp: string; placeholder: string }> = {
-  openai: {
-    label: "OpenAI (ChatGPT)",
-    keyUrl: "https://platform.openai.com/api-keys",
-    keyHelp:
-      "Sign in at platform.openai.com with your OpenAI account, add a few dollars under Billing (API use is billed separately from a ChatGPT subscription), then create an API key.",
-    placeholder: "sk-…",
-  },
-  claude: {
-    label: "Claude",
-    keyUrl: "https://console.anthropic.com/settings/keys",
-    keyHelp: "Create a key at console.anthropic.com (the account needs a little credit).",
-    placeholder: "sk-ant-…",
-  },
-};
-
-/** Pick OpenAI or Claude and paste its API key; the server checks the key before using it. */
-function AiConnect({
-  initial,
-  canSaveLocally,
-  onConnected,
-  onCancel,
-}: {
-  initial: AiProvider;
-  canSaveLocally: boolean;
-  onConnected: (provider: AiProvider, saved: boolean) => void;
-  onCancel?: () => void;
-}) {
-  const [provider, setProvider] = useState<AiProvider>(initial);
-  const [key, setKey] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const info = AI_INFO[provider];
-
-  async function connect(e: React.FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      const r = await api<{ saved: boolean }>("/api/settings", {
-        json: { action: provider === "openai" ? "connect-openai" : "connect-claude", apiKey: key },
-      });
-      setKey("");
-      onConnected(provider, r.saved);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <form onSubmit={connect} className="space-y-3">
-      <p className="text-sm text-fg-muted">An AI reads receipts and product photos (Arabic or English) and matches them to your products. Each photo costs about a cent or two.</p>
-      <div role="radiogroup" aria-label="AI provider" className="grid grid-cols-2 gap-1.5 rounded-xl bg-surface-2 p-1 ring-1 ring-inset ring-line">
-        {(Object.keys(AI_INFO) as AiProvider[]).map((p) => (
-          <button
-            key={p}
-            type="button"
-            role="radio"
-            aria-checked={provider === p}
-            onClick={() => {
-              setProvider(p);
-              setError(null);
-            }}
-            className={`h-9 rounded-lg text-sm font-medium transition ${provider === p ? "bg-neon text-neon-ink" : "text-fg-muted hover:text-fg"}`}
-          >
-            {AI_INFO[p].label}
-          </button>
-        ))}
-      </div>
-      <p className="text-xs text-fg-muted">
-        {info.keyHelp}{" "}
-        <a href={info.keyUrl} target="_blank" rel="noreferrer" className="text-neon underline">
-          Open the API keys page
-        </a>
-      </p>
-      <div>
-        <label htmlFor="ai-key" className="mb-1 block text-xs font-medium text-fg-muted">
-          {info.label} API key
-        </label>
-        <input
-          id="ai-key"
-          type="password"
-          value={key}
-          onChange={(e) => setKey(e.target.value)}
-          placeholder={info.placeholder}
-          autoComplete="off"
-          spellCheck={false}
-          required
-          className="h-11 w-full rounded-xl bg-surface-2 px-3 font-mono text-sm ring-1 ring-inset ring-line-strong outline-none focus:ring-2 focus:ring-neon"
-        />
-      </div>
-      {error && <ErrorBox message={error} />}
-      {!canSaveLocally && (
-        <p className="text-xs text-fg-subtle">
-          On the live site the key is only tested here. To keep it, add {provider === "openai" ? "OPENAI_API_KEY and RECEIPT_AI=openai" : "ANTHROPIC_API_KEY"} in Netlify → Environment variables.
-        </p>
-      )}
-      <div className="flex justify-end gap-2">
-        {onCancel && (
-          <Button type="button" variant="ghost" onClick={onCancel}>
-            Cancel
-          </Button>
-        )}
-        <Button type="submit" variant="primary" loading={busy} disabled={!key}>
-          Connect {info.label}
-        </Button>
-      </div>
-    </form>
-  );
-}
-
 /** Paste the Shopify app keys here; the server tests them against the store before using them. */
 function ShopifyConnect({
   status,
@@ -249,7 +135,6 @@ export default function SettingsPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [log, setLog] = useState<string | null>(null);
   const [editingShopify, setEditingShopify] = useState(false);
-  const [editingClaude, setEditingClaude] = useState(false);
   const toast = useToast();
   const router = useRouter();
 
@@ -398,33 +283,6 @@ export default function SettingsPage() {
                   </Button>
                 </div>
               </>
-            )}
-          </Card>
-
-          <Card className="scroll-mt-20 p-4">
-            <div id="receipt-reading" />
-            <Title ok={data.receiptReady}>Receipt reading</Title>
-            {data.receiptReady && !editingClaude ? (
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-sm text-fg-muted">
-                  Photos are read by {data.receiptProvider === "openai" ? "OpenAI" : "Claude"} ({data.receiptModel}), Arabic and English.
-                </p>
-                <Button size="sm" variant="ghost" onClick={() => setEditingClaude(true)}>
-                  Change
-                </Button>
-              </div>
-            ) : (
-              <AiConnect
-                initial={data.receiptProvider === "claude" && data.claudeConfigured ? "claude" : "openai"}
-                canSaveLocally={data.canSaveLocally}
-                onCancel={data.receiptReady ? () => setEditingClaude(false) : undefined}
-                onConnected={(provider, saved) => {
-                  setEditingClaude(false);
-                  const name = provider === "openai" ? "OpenAI" : "Claude";
-                  toast.show(saved ? `Receipt reading connected to ${name}` : `Key works. Add it in Netlify to keep it.`);
-                  reload();
-                }}
-              />
             )}
           </Card>
 
