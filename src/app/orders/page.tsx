@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { BoardData, BoardItem, Stage } from "@/lib/confirm/flow";
 import type { QemmahSettings, ZoneRule } from "@/lib/confirm/qemmah";
 import type { ShipmentDraft } from "@/lib/confirm/shipment-draft";
@@ -672,6 +672,70 @@ function Row({ label, ok, children }: { label: string; ok?: boolean; children: R
   );
 }
 
+type NumberStatus = { number: string | null; name: string | null; status: string | null; quality: string | null; platform: string | null };
+
+/** The sending number's state at Meta, with Register when it isn't connected yet. */
+function NumberRow() {
+  const [st, setSt] = useState<NumberStatus | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [pin, setPin] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api<NumberStatus>("/api/confirmations", { json: { action: "number-status" } }).then(setSt, (e) => setErr(e instanceof Error ? e.message : String(e)));
+  }, []);
+
+  async function register() {
+    setBusy(true);
+    setErr(null);
+    try {
+      setSt(await api<NumberStatus>("/api/confirmations", { json: { action: "register-number", pin } }));
+      setPin("");
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const connected = st?.status === "CONNECTED";
+  return (
+    <Row label="Sending number" ok={st ? connected : undefined}>
+      {st ? (
+        <div>
+          <span className="tabular-nums">{st.number}</span> {st.name && <span className="text-fg-muted">· {st.name}</span>} ·{" "}
+          <b className={connected ? "text-green" : "text-amber"}>{st.status?.toLowerCase() ?? "unknown"}</b>
+        </div>
+      ) : (
+        !err && <div className="text-fg-muted">Checking with Meta…</div>
+      )}
+      {st && !connected && (
+        <div className="mt-2">
+          <div className="text-xs text-fg-muted">
+            Meta needs this number registered before it can send. Choose a 6-digit PIN (it becomes the number&apos;s two-step
+            verification PIN; keep it somewhere safe), then press Register.
+          </div>
+          <div className="mt-2 flex gap-2">
+            <input
+              inputMode="numeric"
+              autoComplete="off"
+              maxLength={6}
+              value={pin}
+              onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
+              placeholder="6-digit PIN"
+              className="h-9 w-32 rounded-lg bg-surface-2 px-2.5 text-sm tracking-widest ring-1 ring-inset ring-line-strong outline-none focus:ring-2 focus:ring-neon"
+            />
+            <Button size="sm" variant="primary" className="h-9" loading={busy} disabled={pin.length !== 6} onClick={register}>
+              Register number
+            </Button>
+          </div>
+        </div>
+      )}
+      {err && <div className="mt-1 text-xs text-pink">{err}</div>}
+    </Row>
+  );
+}
+
 function SetupModal({ setup, onClose }: { setup: BoardData["setup"]; onClose: () => void }) {
   const code = (t: string) => <code className="rounded bg-surface-3 px-1 text-xs">{t}</code>;
   return (
@@ -684,6 +748,7 @@ function SetupModal({ setup, onClose }: { setup: BoardData["setup"]; onClose: ()
           {setup.whatsapp ? "Connected" : <>Set {code("WHATSAPP_TOKEN")} and {code("WHATSAPP_PHONE_NUMBER_ID")} on Netlify</>}
           {setup.businessNumber && <div className="mt-1 text-xs text-fg-muted">Business number +{setup.businessNumber}</div>}
         </Row>
+        {setup.whatsapp && <NumberRow />}
         <Row label="Test mode" ok={undefined}>
           {setup.testPhone ? (
             <>All messages go to +{setup.testPhone}. Remove {code("CONFIRM_TEST_PHONE")} to message real customers.</>

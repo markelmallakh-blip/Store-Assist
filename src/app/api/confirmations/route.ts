@@ -14,6 +14,7 @@ import {
 } from "@/lib/confirm/flow";
 import { getQemmahSettings, saveQemmahSettings, type QemmahSettings } from "@/lib/confirm/qemmah";
 import { dismissUnmatched } from "@/lib/confirm/store";
+import { numberStatus, registerNumber } from "@/lib/confirm/whatsapp";
 import type { ShipmentDraft } from "@/lib/confirm/shipment-draft";
 
 export const maxDuration = 120;
@@ -28,7 +29,7 @@ export const GET = handle(async (request: Request) => {
   return loadBoard(days);
 });
 
-type Body = { action: string; orderId?: string; tracking?: string; id?: string; settings?: QemmahSettings; draft?: Partial<ShipmentDraft> };
+type Body = { action: string; orderId?: string; tracking?: string; id?: string; settings?: QemmahSettings; draft?: Partial<ShipmentDraft>; pin?: string };
 
 export const POST = handle(async (request: Request) => {
   const body = (await request.json()) as Body;
@@ -43,6 +44,10 @@ export const POST = handle(async (request: Request) => {
     case "confirm":
       needOrder();
       return confirmOrder(orderId, "admin");
+    case "number-status":
+      return numberStatus();
+    case "register-number":
+      return registerNumber(String(body.pin ?? "").trim());
     case "unconfirm":
       needOrder();
       return unconfirmOrder(orderId);

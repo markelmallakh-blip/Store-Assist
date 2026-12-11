@@ -34,6 +34,39 @@ export function sanitizeParam(value: string, max = 500) {
 
 export class WhatsAppError extends Error {}
 
+async function graphCall<T>(path: string, init?: { method: "POST"; body: Record<string, unknown> }): Promise<T> {
+  const { token, phoneNumberId, graphVersion } = config.whatsapp;
+  if (!token || !phoneNumberId) throw new WhatsAppError("WhatsApp isn't connected (WHATSAPP_TOKEN / WHATSAPP_PHONE_NUMBER_ID).");
+  const res = await fetch(`https://graph.facebook.com/${graphVersion}/${phoneNumberId}${path}`, {
+    method: init?.method ?? "GET",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: init ? JSON.stringify(init.body) : undefined,
+    cache: "no-store",
+  });
+  const json = (await res.json().catch(() => ({}))) as T & { error?: { message?: string; code?: number; error_user_msg?: string } };
+  if (!res.ok || json.error) {
+    throw new WhatsAppError(`WhatsApp (${res.status}${json.error?.code ? ` / ${json.error.code}` : ""}): ${json.error?.error_user_msg ?? json.error?.message ?? "error"}`);
+  }
+  return json;
+}
+
+export type NumberStatus = { number: string | null; name: string | null; status: string | null; quality: string | null; platform: string | null };
+
+/** The sending number as Meta sees it: CONNECTED means it can send; PENDING means it still needs Register. */
+export async function numberStatus(): Promise<NumberStatus> {
+  const n = await graphCall<{ display_phone_number?: string; verified_name?: string; status?: string; quality_rating?: string; platform_type?: string }>(
+    "?fields=display_phone_number,verified_name,status,quality_rating,platform_type",
+  );
+  return { number: n.display_phone_number ?? null, name: n.verified_name ?? null, status: n.status ?? null, quality: n.quality_rating ?? null, platform: n.platform_type ?? null };
+}
+
+/** Register the number for the Cloud API. `pin` becomes (or must match) its 6-digit two-step verification PIN. */
+export async function registerNumber(pin: string) {
+  if (!/^\d{6}$/.test(pin)) throw new WhatsAppError("The PIN must be 6 digits");
+  await graphCall("/register", { method: "POST", body: { messaging_product: "whatsapp", pin } });
+  return numberStatus();
+}
+
 async function graph(body: Record<string, unknown>): Promise<string> {
   const { token, phoneNumberId, graphVersion } = config.whatsapp;
   if (!token || !phoneNumberId) throw new WhatsAppError("WhatsApp isn't connected (WHATSAPP_TOKEN / WHATSAPP_PHONE_NUMBER_ID).");
@@ -44,6 +77,9 @@ async function graph(body: Record<string, unknown>): Promise<string> {
     cache: "no-store",
   });
   const json = (await res.json().catch(() => ({}))) as { messages?: { id: string }[]; error?: { message?: string; code?: number } };
+  if (json.error?.code === 133010) {
+    throw new WhatsAppError("The sending number isn't registered with WhatsApp yet. Open Setup on the Orders page and press Register number.");
+  }
   if (!res.ok || !json.messages?.[0]?.id) {
     throw new WhatsAppError(`WhatsApp send failed (${res.status}${json.error?.code ? ` / ${json.error.code}` : ""}): ${json.error?.message ?? "no message id"}`);
   }
