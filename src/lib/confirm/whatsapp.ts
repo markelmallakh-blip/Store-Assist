@@ -1,0 +1,150 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { config } from "@/lib/config";
+
+/** Meta WhatsApp Cloud API: template + text sends, webhook signature check, Egyptian phone numbers. */
+
+const ARABIC_DIGITS = "٠١٢٣٤٥٦٧٨٩";
+const PERSIAN_DIGITS = "۰۱۲۳۴۵۶۷۸۹";
+
+/** "01xxxxxxxxx", "+20 1xx…", "0020…", Arabic-Indic digits → "201xxxxxxxxx" (WhatsApp wa_id). */
+export function toWaId(phone: string | null | undefined): string | null {
+  if (!phone) return null;
+  let d = [...phone]
+    .map((c) => {
+      const i = ARABIC_DIGITS.indexOf(c);
+      if (i >= 0) return String(i);
+      const j = PERSIAN_DIGITS.indexOf(c);
+      return j >= 0 ? String(j) : c;
+    })
+    .join("")
+    .replace(/\D/g, "");
+  if (d.startsWith("00")) d = d.slice(2);
+  if (d.startsWith("0") && d.length === 11) d = `2${d}`;
+  if (d.startsWith("1") && d.length === 10) d = `20${d}`;
+  // Egyptian mobiles: 20 + 1[0125] + 8 digits. Other countries: accept 10–15 digits as given.
+  if (d.startsWith("20")) return /^201[0125]\d{8}$/.test(d) ? d : null;
+  return d.length >= 10 && d.length <= 15 ? d : null;
+}
+
+/** Template body parameters may not contain newlines, tabs or 4+ spaces in a row. */
+export function sanitizeParam(value: string, max = 500) {
+  const v = value.replace(/[\r\n\t]+/g, " ").replace(/ {4,}/g, "   ").trim();
+  return (v || "-").slice(0, max);
+}
+
+export class WhatsAppError extends Error {}
+
+async function graph(body: Record<string, unknown>): Promise<string> {
+  const { token, phoneNumberId, graphVersion } = config.whatsapp;
+  if (!token || !phoneNumberId) throw new WhatsAppError("WhatsApp isn't connected (WHATSAPP_TOKEN / WHATSAPP_PHONE_NUMBER_ID).");
+  const res = await fetch(`https://graph.facebook.com/${graphVersion}/${phoneNumberId}/messages`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ messaging_product: "whatsapp", recipient_type: "individual", ...body }),
+    cache: "no-store",
+  });
+  const json = (await res.json().catch(() => ({}))) as { messages?: { id: string }[]; error?: { message?: string; code?: number } };
+  if (!res.ok || !json.messages?.[0]?.id) {
+    throw new WhatsAppError(`WhatsApp send failed (${res.status}${json.error?.code ? ` / ${json.error.code}` : ""}): ${json.error?.message ?? "no message id"}`);
+  }
+  return json.messages[0].id;
+}
+
+/** The approved confirmation template with two quick-reply buttons carrying CONFIRM|<gid> and CANCEL|<gid>. */
+export function sendConfirmationTemplate(to: string, params: string[], orderId: string) {
+  return graph({
+    to,
+    type: "template",
+    template: {
+      name: config.whatsapp.templateName,
+      language: { code: config.whatsapp.templateLang },
+      components: [
+        { type: "body", parameters: params.map((p) => ({ type: "text", text: sanitizeParam(p) })) },
+        { type: "button", sub_type: "quick_reply", index: "0", parameters: [{ type: "payload", payload: `CONFIRM|${orderId}` }] },
+        { type: "button", sub_type: "quick_reply", index: "1", parameters: [{ type: "payload", payload: `CANCEL|${orderId}` }] },
+      ],
+    },
+  });
+}
+
+/** Free-form text: only allowed within 24h of the customer's last message. */
+export function sendText(to: string, text: string) {
+  return graph({ to, type: "text", text: { preview_url: false, body: text } });
+}
+
+export function verifySignature(rawBody: string, header: string | null): boolean {
+  const secret = config.whatsapp.appSecret;
+  if (!secret || !header?.startsWith("sha256=")) return false;
+  const expected = createHmac("sha256", secret).update(rawBody, "utf8").digest("hex");
+  const a = Buffer.from(header.slice(7));
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** One customer message from a webhook, flattened. */
+export type InboundMessage = {
+  id: string;
+  from: string;
+  at: string;
+  kind: "text" | "button" | "reaction" | "other";
+  text: string;
+  /** Quick-reply payload, e.g. "CONFIRM|gid://shopify/Order/1". */
+  payload: string | null;
+  /** The id of our message they replied to / reacted to. */
+  contextId: string | null;
+};
+
+export type StatusUpdate = { messageId: string; status: string; at: string; error: string | null };
+
+type WebhookBody = {
+  entry?: {
+    changes?: {
+      value?: {
+        messages?: {
+          id: string;
+          from: string;
+          timestamp: string;
+          type: string;
+          text?: { body: string };
+          button?: { text: string; payload: string };
+          interactive?: { button_reply?: { id: string; title: string }; list_reply?: { id: string; title: string } };
+          reaction?: { message_id: string; emoji: string };
+          context?: { id: string };
+        }[];
+        statuses?: { id: string; status: string; timestamp: string; errors?: { title?: string; message?: string }[] }[];
+      };
+    }[];
+  }[];
+};
+
+export function parseWebhook(body: WebhookBody): { messages: InboundMessage[]; statuses: StatusUpdate[] } {
+  const messages: InboundMessage[] = [];
+  const statuses: StatusUpdate[] = [];
+  for (const entry of body.entry ?? []) {
+    for (const change of entry.changes ?? []) {
+      const v = change.value ?? {};
+      for (const m of v.messages ?? []) {
+        const at = new Date(Number(m.timestamp) * 1000 || Date.now()).toISOString();
+        const base = { id: m.id, from: m.from, at, contextId: m.context?.id ?? null };
+        if (m.type === "text") messages.push({ ...base, kind: "text", text: m.text?.body ?? "", payload: null });
+        else if (m.type === "button") messages.push({ ...base, kind: "button", text: m.button?.text ?? "", payload: m.button?.payload ?? null });
+        else if (m.type === "interactive") {
+          const r = m.interactive?.button_reply ?? m.interactive?.list_reply;
+          messages.push({ ...base, kind: "button", text: r?.title ?? "", payload: r?.id ?? null });
+        } else if (m.type === "reaction")
+          messages.push({ ...base, kind: "reaction", text: m.reaction?.emoji ?? "", payload: null, contextId: m.reaction?.message_id ?? base.contextId });
+        else messages.push({ ...base, kind: "other", text: `[${m.type}]`, payload: null });
+      }
+      for (const s of v.statuses ?? []) {
+        const err = s.errors?.[0];
+        statuses.push({
+          messageId: s.id,
+          status: s.status,
+          at: new Date(Number(s.timestamp) * 1000 || Date.now()).toISOString(),
+          error: err ? (err.message ?? err.title ?? "failed") : null,
+        });
+      }
+    }
+  }
+  return { messages, statuses };
+}

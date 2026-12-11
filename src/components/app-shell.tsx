@@ -2,10 +2,11 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { IconBox, IconCamera, IconHome, IconLayers, IconBulb, IconMegaphone, IconSettings, IconTag } from "./icons";
+import { IconBox, IconCamera, IconHome, IconLayers, IconBulb, IconMegaphone, IconSettings, IconTag, IconTruck } from "./icons";
 
 const NAV: { href: string; label: string; short?: string; Icon: (p: { className?: string }) => React.ReactNode }[] = [
   { href: "/", label: "Today", Icon: IconHome },
+  { href: "/orders", label: "Orders", Icon: IconTruck },
   { href: "/purchase", label: "Purchase", Icon: IconCamera },
   { href: "/products", label: "Products", Icon: IconBox },
   { href: "/market", label: "Market price", short: "Market", Icon: IconTag },
@@ -50,7 +51,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <main className="pb-safe mx-auto max-w-6xl px-4 pt-4 md:pt-6">{children}</main>
 
       <nav className="bottom-safe fixed inset-x-0 bottom-0 z-30 border-t border-line bg-surface/90 backdrop-blur md:hidden">
-        <div className="grid grid-cols-8">
+        <div className="grid grid-cols-9">
           {NAV.map(({ href, label, short, Icon }) => (
             <Link
               key={href}

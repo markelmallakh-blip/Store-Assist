@@ -3,6 +3,7 @@ import { after, NextResponse } from "next/server";
 import { config } from "@/lib/config";
 import { invalidateCatalog } from "@/lib/shopify/catalog";
 import { syncOrder } from "@/lib/order-sync";
+import { sendForOrder } from "@/lib/confirm/flow";
 
 export const maxDuration = 60;
 
@@ -40,6 +41,14 @@ export async function POST(request: Request) {
         console.log(`[webhook ${topic}]`, JSON.stringify(result));
       } catch (e) {
         console.error(`[webhook ${topic}] sync failed for ${id}`, e);
+      }
+      // New order: send the WhatsApp confirmation template (the 10-minute cycle retries anything missed).
+      if (topic === "orders/create" && config.whatsapp.autoSend) {
+        try {
+          console.log("[webhook orders/create] confirmation", JSON.stringify(await sendForOrder(id, { by: "auto" })));
+        } catch (e) {
+          console.error(`[webhook orders/create] confirmation failed for ${id}`, e);
+        }
       }
     });
   }

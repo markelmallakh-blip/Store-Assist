@@ -57,3 +57,15 @@ export async function deleteKey(key: string) {
   const { rm } = await import("node:fs/promises");
   await rm(await localPath(key), { force: true });
 }
+
+/** Keys that start with `prefix` (e.g. "confirm/order/"). */
+export async function listKeys(prefix: string): Promise<string[]> {
+  if (blobsAvailable()) {
+    const { blobs: list } = await blobs().list({ prefix });
+    return list.map((b) => b.key);
+  }
+  const { readdir } = await import("node:fs/promises");
+  const dir = prefix.slice(0, prefix.lastIndexOf("/") + 1);
+  const names = await readdir(`${localDir()}/${dir}`).catch(() => [] as string[]);
+  return names.map((n) => `${dir}${n}`).filter((k) => k.startsWith(prefix));
+}

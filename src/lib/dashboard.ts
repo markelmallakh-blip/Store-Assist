@@ -43,7 +43,8 @@ export function whatsappNumber(phone: string | null): string | null {
 function confirmationState(o: Order): ConfirmationState | null {
   if (o.confirmed === "true") return null;
   if (o.confirmed === "false") return "declined";
-  const sent = o.tags.some((t) => t.toLowerCase() === config.confirmation.sentTag.toLowerCase());
+  const sentTags = [config.confirmation.sentTag, config.confirmFlow.tags.sent].map((t) => t.toLowerCase());
+  const sent = o.tags.some((t) => sentTags.includes(t.toLowerCase()));
   return sent ? "sent" : "not_sent";
 }
 

@@ -35,6 +35,60 @@ export const config = {
     sentTag: process.env.CONFIRMATION_SENT_TAG || "confirmation-sent",
   },
 
+  // WhatsApp order confirmation (Meta WhatsApp Cloud API). See .env.example.
+  whatsapp: {
+    token: process.env.WHATSAPP_TOKEN || "",
+    phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID || "",
+    // Meta app secret: checks the X-Hub-Signature-256 of incoming webhooks.
+    appSecret: process.env.WHATSAPP_APP_SECRET || "",
+    // Any string; pasted into Meta when registering the webhook. Derived from the app secret when empty.
+    verifyToken: process.env.WHATSAPP_VERIFY_TOKEN || derive("wa-verify", process.env.WHATSAPP_APP_SECRET).slice(0, 32),
+    graphVersion: process.env.WHATSAPP_GRAPH_VERSION || "v25.0",
+    templateName: process.env.WHATSAPP_TEMPLATE_NAME || "cupcairo_order_confirmation",
+    templateLang: process.env.WHATSAPP_TEMPLATE_LANG || "ar",
+    // true = every new Shopify order gets the template automatically. Off = only from the Orders page.
+    autoSend: bool(process.env.CONFIRM_AUTO_SEND, false),
+    // The store's WhatsApp Business number (shown on Orders → Setup).
+    businessNumber: process.env.WHATSAPP_BUSINESS_NUMBER || "",
+    // Test mode: when set, every WhatsApp message goes to this number instead of the customer.
+    testPhone: process.env.CONFIRM_TEST_PHONE || "",
+    // true = nothing is sent to customers and Shopify is not changed; actions are only recorded.
+    dryRun: bool(process.env.CONFIRM_DRY_RUN, true),
+  },
+
+  confirmFlow: {
+    // New orders older than this are never messaged automatically.
+    lookbackHours: int(process.env.CONFIRM_LOOKBACK_HOURS, 72),
+    reminderAfterHours: int(process.env.CONFIRM_REMINDER_HOURS, 6),
+    giveUpAfterHours: int(process.env.CONFIRM_GIVE_UP_HOURS, 24),
+    trackingMetafield: { namespace: "custom", key: process.env.QEMMAH_TRACKING_METAFIELD_KEY || "qemmah_tracking" },
+    tags: {
+      sent: process.env.CONFIRM_TAG_SENT || "wa-confirm-sent",
+      confirmed: "confirmed",
+      shipped: "shipped-qemmah",
+      shipPending: "ship-pending",
+      needsReview: "needs-review",
+      wantsCancel: "customer-wants-cancel",
+      noReply: "no-reply",
+      noPhone: "no-phone",
+    },
+    // Fixed texts: the only free-form messages ever sent to customers (within 24h of their reply).
+    afterConfirmMessage:
+      process.env.CONFIRM_MSG_CONFIRMED || "شكراً لتأكيد طلبك ☕ هنبدأ نجهزه ونبعتلك رقم الشحنة أول ما يخرج 🙏",
+    afterCancelMessage:
+      process.env.CONFIRM_MSG_CANCEL || "وصلنا طلبك، حد من فريق CupCairo هيتواصل معاك قريب 🙏",
+  },
+
+  // El Qemmah Express (Accurate logistics GraphQL). The adapter stays off until QEMMAH_ADAPTER_READY=1.
+  qemmah: {
+    endpoint: process.env.QEMMAH_API_URL || "https://qimmah.lg.accuratess.com:8443/graphql",
+    token: process.env.QEMMAH_API_TOKEN || "",
+    ready: bool(process.env.QEMMAH_ADAPTER_READY, false),
+    // Create the shipment automatically right after a customer confirms.
+    autoShip: bool(process.env.QEMMAH_AUTO_SHIP, true),
+    trackingUrl: process.env.QEMMAH_TRACKING_URL || "",
+  },
+
   // How far back to look for open orders.
   lookbackDays: int(process.env.ORDER_LOOKBACK_DAYS, 60),
 
@@ -94,7 +148,9 @@ function derive(purpose: string, from: string | undefined) {
 export const sheetEnabled = () => Boolean(config.sheet.id && config.sheet.serviceAccountJson);
 export const shopifyConfigured = () =>
   Boolean(config.shopify.domain && (config.shopify.adminToken || (config.shopify.clientId && config.shopify.clientSecret)));
-export const claudeConfigured = () => Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
+export const whatsappConfigured = () => Boolean(config.whatsapp.token && config.whatsapp.phoneNumberId);
+export const qemmahConfigured = () => Boolean(config.qemmah.ready && config.qemmah.token);
+export const claudeConfigured =() => Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
 export const openaiConfigured = () => Boolean(process.env.OPENAI_API_KEY);
 
 /** Which AI reads receipt photos: RECEIPT_AI=claude|openai, else whichever key is set (Claude if both). */

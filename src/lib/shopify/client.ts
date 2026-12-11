@@ -36,7 +36,15 @@ async function accessToken(): Promise<string> {
     cache: "no-store",
   });
   if (!res.ok) {
-    throw new ShopifyError(`Shopify token request failed (${res.status}): ${await res.text()}`);
+    // Shopify answers with a full HTML error page; keep only its "What happened?" line.
+    const body = await res.text();
+    const reason =
+      body.match(/<h3>What happened\?<\/h3>\s*<div class="content--desc">\s*([^<]+)</)?.[1]?.trim() ??
+      body.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 200);
+    const hint = /client secret|client_id|client id/i.test(reason)
+      ? " Check that SHOPIFY_CLIENT_ID and SHOPIFY_CLIENT_SECRET on Netlify are both from the same app (dev.shopify.com → your app → Settings), then redeploy."
+      : "";
+    throw new ShopifyError(`Shopify didn't give an access token (${res.status}): ${reason}.${hint}`);
   }
   const json = (await res.json()) as { access_token: string; expires_in: number };
   cachedToken = { token: json.access_token, expiresAt: Date.now() + json.expires_in * 1000 };

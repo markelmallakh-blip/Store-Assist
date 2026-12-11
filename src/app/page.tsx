@@ -597,7 +597,11 @@ function Confirmations({
 
   return (
     <>
-      <SectionTitle icon={<IconSend className="size-5 text-neon" />} title="Confirmations" count={counts.not_sent + counts.declined} />
+      <SectionTitle icon={<IconSend className="size-5 text-neon" />} title="Confirmations" count={counts.not_sent + counts.declined}>
+        <Link href="/orders" className="text-xs font-medium text-fg-muted hover:text-fg">
+          Orders &amp; shipping →
+        </Link>
+      </SectionTitle>
       <div className="mb-3 flex gap-1.5 overflow-x-auto pb-1">
         {(["all", "not_sent", "sent", "declined"] as const).map((f) => (
           <button
