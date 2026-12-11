@@ -84,8 +84,8 @@ export const config = {
     endpoint: process.env.QEMMAH_API_URL || "https://qimmah.lg.accuratess.com:8443/graphql",
     token: process.env.QEMMAH_API_TOKEN || "",
     ready: bool(process.env.QEMMAH_ADAPTER_READY, false),
-    // Create the shipment automatically right after a customer confirms.
-    autoShip: bool(process.env.QEMMAH_AUTO_SHIP, true),
+    // Create the shipment right after a customer confirms. Off: the admin checks each shipment first.
+    autoShip: bool(process.env.QEMMAH_AUTO_SHIP, false),
     trackingUrl: process.env.QEMMAH_TRACKING_URL || "",
   },
 

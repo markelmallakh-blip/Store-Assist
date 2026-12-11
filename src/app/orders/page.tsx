@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import type { BoardData, BoardItem, Stage } from "@/lib/confirm/flow";
 import type { QemmahSettings, ZoneRule } from "@/lib/confirm/qemmah";
+import type { ShipmentDraft } from "@/lib/confirm/shipment-draft";
 import { IconAlert, IconChat, IconCheck, IconExternal, IconPlus, IconSearch, IconSend, IconSettings, IconTrash, IconTruck, IconX } from "@/components/icons";
 import { api, Badge, Button, Card, Empty, ErrorBox, LinkButton, Modal, money, PageHeader, Skeleton, timeAgo, useApi, useToast } from "@/components/ui";
 
@@ -213,6 +214,8 @@ function OrderCard({
   const [busy, setBusy] = useState<string | null>(null);
   const [trackingOpen, setTrackingOpen] = useState(false);
   const [tracking, setTracking] = useState("");
+  const [shipOpen, setShipOpen] = useState(false);
+  const [msgOpen, setMsgOpen] = useState(false);
   const st = stageInfo(item.stage);
   const r = item.record;
   const canSend = setup.whatsapp || setup.dryRun;
@@ -261,8 +264,6 @@ function OrderCard({
       {item.address && (
         <div dir="auto" className="mt-1 flex flex-wrap items-center gap-1.5 text-start text-xs text-fg-muted">
           <span className="min-w-0 truncate">{item.address}</span>
-          {(item.stage === "to_ship" || item.stage === "review") &&
-            (item.zone ? <Badge tone="cyan">{item.zone}</Badge> : <Badge tone="amber">No zone</Badge>)}
         </div>
       )}
 
@@ -284,6 +285,16 @@ function OrderCard({
         </div>
       )}
       {item.shipError && item.stage === "to_ship" && <div className="mt-2 text-xs text-amber">{item.shipError}</div>}
+      {item.shipment && (
+        <div className="mt-2 rounded-lg bg-cyan/10 px-2.5 py-1.5 text-xs ring-1 ring-inset ring-cyan/30">
+          <div className="flex items-center gap-1.5 font-medium text-cyan">
+            <IconTruck className="size-3.5" /> Shipment approved{setup.qemmah ? "" : " · enter it in El Qemmah, then add the tracking number"}
+          </div>
+          <div dir="rtl" className="mt-0.5 text-start text-fg-muted">
+            {item.shipment.draft.recipientName}{item.shipment.draft.mobile ? ` · ${item.shipment.draft.mobile}` : ""} · {item.shipment.draft.area}، {item.shipment.draft.city}
+          </div>
+        </div>
+      )}
       {item.tracking && (
         <div className="mt-2 flex items-center gap-2 text-xs">
           <IconTruck className="size-4 text-green" />
@@ -334,17 +345,12 @@ function OrderCard({
       )}
 
       <div className="mt-auto flex flex-wrap items-center gap-2 pt-3">
-        {item.waId && (
-          <LinkButton href={`https://wa.me/${item.waId}`} external className="text-green ring-green/40">
-            <IconChat className="size-4" /> Chat
-          </LinkButton>
-        )}
         <LinkButton href={item.adminUrl} external>
           <IconExternal className="size-4" /> Shopify
         </LinkButton>
         <div className="ml-auto flex flex-wrap justify-end gap-2">
           {(item.stage === "new" || item.stage === "waiting" || (item.stage === "review" && !r?.attention)) && canSend && item.waId && (
-            <Button size="sm" variant="secondary" loading={busy === "send"} onClick={() => act("send", `WhatsApp sent for ${item.name}`)}>
+            <Button size="sm" variant="secondary" onClick={() => setMsgOpen(true)}>
               <IconSend className="size-4" /> {item.stage === "new" ? "Send WhatsApp" : "Resend"}
             </Button>
           )}
@@ -367,17 +373,253 @@ function OrderCard({
           )}
           {item.stage === "to_ship" && !trackingOpen && (
             <>
+              <Button
+                size="sm"
+                variant="ghost"
+                loading={busy === "unconfirm"}
+                onClick={() => {
+                  if (window.confirm(`Mark ${item.name} as not confirmed?${item.shipment ? " The approved shipment details are removed too." : ""}`))
+                    act("unconfirm", `${item.name} is not confirmed anymore`);
+                }}
+              >
+                Undo confirm
+              </Button>
               <Button size="sm" variant="ghost" onClick={() => setTrackingOpen(true)}>
                 Enter tracking
               </Button>
-              <Button size="sm" variant="soft" loading={busy === "ship"} onClick={() => act("ship", `Shipment created for ${item.name}`)}>
-                <IconTruck className="size-4" /> Create shipment
-              </Button>
             </>
+          )}
+          {item.stage !== "shipped" && !r?.attention && !trackingOpen && (
+            <Button size="sm" variant="soft" onClick={() => setShipOpen(true)}>
+              <IconTruck className="size-4" /> {item.shipment ? "Shipment details" : "Add to shipment"}
+            </Button>
           )}
         </div>
       </div>
+      {msgOpen && (
+        <MessageModal
+          item={item}
+          onClose={() => setMsgOpen(false)}
+          onDone={(msg) => {
+            setMsgOpen(false);
+            onDone(msg);
+          }}
+          onError={onError}
+        />
+      )}
+      {shipOpen && (
+        <ShipmentModal
+          item={item}
+          qemmahConnected={setup.qemmah}
+          onClose={() => setShipOpen(false)}
+          onDone={(msg) => {
+            setShipOpen(false);
+            onDone(msg);
+          }}
+          onError={onError}
+        />
+      )}
     </Card>
+  );
+}
+
+type MessagePreview = {
+  order: string;
+  body: string;
+  buttons: string[];
+  customer: string | null;
+  customerPhone: string | null;
+  sendsTo: string | null;
+  testMode: boolean;
+  dryRun: boolean;
+  template: string;
+};
+
+/** The WhatsApp message exactly as the customer will get it; nothing is sent until Send. */
+function MessageModal({ item, onClose, onDone, onError }: { item: BoardItem; onClose: () => void; onDone: (msg: string) => void; onError: (msg: string) => void }) {
+  const { data, error, loading } = useApi<MessagePreview>(`/api/confirmations?message=${encodeURIComponent(item.orderId)}`);
+  const [sending, setSending] = useState(false);
+
+  async function send() {
+    setSending(true);
+    try {
+      await api("/api/confirmations", { json: { action: "send", orderId: item.orderId } });
+      onDone(data?.dryRun ? `Dry run: WhatsApp for ${item.name} recorded, not sent` : `WhatsApp sent for ${item.name}`);
+    } catch (e) {
+      onError(e instanceof Error ? e.message : String(e));
+      setSending(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={`WhatsApp for ${item.name}`}
+      onClose={onClose}
+      footer={
+        <>
+          <Button size="sm" variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button size="sm" variant="primary" loading={sending} disabled={!data?.sendsTo} onClick={send}>
+            <IconSend className="size-4" /> {item.stage === "new" ? "Send" : "Resend"}
+          </Button>
+        </>
+      }
+    >
+      {loading && !data ? (
+        <Skeleton rows={4} />
+      ) : error ? (
+        <ErrorBox message={error} />
+      ) : data ? (
+        <div className="space-y-3">
+          <div className="text-sm">
+            {data.sendsTo ? (
+              <>
+                To <b className="tabular-nums">{data.sendsTo}</b>
+                {data.testMode && <span className="text-cyan"> · test mode (customer is {data.customer})</span>}
+              </>
+            ) : (
+              <span className="text-amber">This order has no valid mobile number ({data.customerPhone || "empty"}), so it can&apos;t be sent.</span>
+            )}
+          </div>
+          {data.dryRun && (
+            <div className="rounded-lg bg-amber/10 px-3 py-2 text-xs text-amber ring-1 ring-inset ring-amber/30">
+              Dry run is on: Send only records it here. Nothing goes out on WhatsApp.
+            </div>
+          )}
+          <div className="rounded-2xl bg-[#0b141a] p-3">
+            <div className="ml-auto max-w-[92%] overflow-hidden rounded-xl rounded-tr-sm bg-[#1f2c34] text-[#e9edef]">
+              <div dir="rtl" className="whitespace-pre-wrap px-3 py-2 text-start text-sm leading-relaxed">
+                {data.body}
+              </div>
+              {data.buttons.map((b) => (
+                <div key={b} dir="rtl" className="border-t border-white/10 py-2 text-center text-sm font-medium text-[#53bdeb]">
+                  {b}
+                </div>
+              ))}
+            </div>
+          </div>
+          <div className="text-[11px] text-fg-muted">Template {data.template}. The text is fixed by Meta; only the name, items, address and total change.</div>
+        </div>
+      ) : null}
+    </Modal>
+  );
+}
+
+type DraftResponse = { order: string; confirmed: boolean; draft: ShipmentDraft; source: "ai" | "shopify" | "saved" };
+
+/** Shows exactly what goes to El Qemmah; the admin can fix the recipient fields, then confirms. */
+function ShipmentModal({
+  item,
+  qemmahConnected,
+  onClose,
+  onDone,
+  onError,
+}: {
+  item: BoardItem;
+  qemmahConnected: boolean;
+  onClose: () => void;
+  onDone: (msg: string) => void;
+  onError: (msg: string) => void;
+}) {
+  const { data, error, loading } = useApi<DraftResponse>(`/api/confirmations?draft=${encodeURIComponent(item.orderId)}`);
+  const [edit, setEdit] = useState<Partial<ShipmentDraft> | null>(null);
+  const [saving, setSaving] = useState(false);
+  const d = data ? { ...data.draft, ...edit } : null;
+  const set = (patch: Partial<ShipmentDraft>) => setEdit({ ...edit, ...patch });
+
+  async function confirm() {
+    if (!d) return;
+    setSaving(true);
+    try {
+      const res = await api<{ tracking: string | null }>("/api/confirmations", {
+        json: { action: "ship", orderId: item.orderId, draft: { recipientName: d.recipientName, mobile: d.mobile, city: d.city, area: d.area, address: d.address } },
+      });
+      onDone(res.tracking ? `${item.name} shipped · ${res.tracking}` : `${item.name} approved for shipping`);
+    } catch (e) {
+      onError(e instanceof Error ? e.message : String(e));
+      setSaving(false);
+    }
+  }
+
+  const input = "h-9 w-full rounded-lg bg-surface-2 px-2.5 text-sm ring-1 ring-inset ring-line-strong outline-none focus:ring-2 focus:ring-neon";
+  const fixed = (label: string, value: React.ReactNode) => (
+    <div className="flex items-center justify-between gap-3 py-1.5 text-sm">
+      <span className="text-fg-muted">{label}</span>
+      <span className="font-medium">{value}</span>
+    </div>
+  );
+  const field = (label: string, value: string, on: (v: string) => void, area = false, tel = false) => (
+    <label className="block">
+      <span className="mb-1 block text-[11px] font-medium text-fg-muted">{label}</span>
+      {tel ? (
+        <input dir="ltr" type="tel" inputMode="tel" className={`${input} text-right tabular-nums`} value={value ?? ""} onChange={(e) => on(e.target.value)} />
+      ) : area ? (
+        <textarea dir="auto" rows={2} className={`${input} h-auto py-2`} value={value} onChange={(e) => on(e.target.value)} />
+      ) : (
+        <input dir="auto" className={input} value={value} onChange={(e) => on(e.target.value)} />
+      )}
+    </label>
+  );
+
+  return (
+    <Modal
+      title={`Add ${item.name} to El Qemmah`}
+      onClose={onClose}
+      footer={
+        <>
+          <Button size="sm" variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button size="sm" variant="primary" loading={saving} disabled={!d} onClick={confirm}>
+            <IconCheck className="size-4" /> {data && !data.confirmed ? "Confirm order & shipment" : "Confirm shipment"}
+          </Button>
+        </>
+      }
+    >
+      {loading && !data ? (
+        <div>
+          <Skeleton rows={4} />
+          <p className="mt-3 text-xs text-fg-muted">Preparing the shipment from the Shopify address…</p>
+        </div>
+      ) : error ? (
+        <ErrorBox message={error} />
+      ) : d ? (
+        <div dir="rtl" className="space-y-4 text-start">
+          {data && !data.confirmed && (
+            <div dir="ltr" className="rounded-lg bg-amber/10 px-3 py-2 text-xs text-amber ring-1 ring-inset ring-amber/30">
+              The customer hasn&apos;t confirmed this order yet. Confirming here also marks it confirmed in Shopify.
+            </div>
+          )}
+          <div className="divide-y divide-line rounded-xl bg-surface-2 px-3">
+            {fixed("نوع الطلب", d.orderType)}
+            {fixed("نوع الدفع", d.paymentType)}
+            {fixed("قيمة الطرد", <bdi>{money(d.packageValue)}</bdi>)}
+            {fixed("نوع السعر", d.priceType)}
+            {fixed("امكانية فتح الطرد", d.openable)}
+            {fixed("بيانات الراسل", <span className="text-fg-muted">بدون تغيير</span>)}
+          </div>
+          <div className="space-y-3">
+            <div className="text-sm font-semibold">بيانات المستلم</div>
+            {field("المستلم", d.recipientName, (v) => set({ recipientName: v }))}
+            {field("موبايل المستلم", d.mobile, (v) => set({ mobile: v }), false, true)}
+            <div className="grid grid-cols-2 gap-2">
+              {field("المدينة", d.city, (v) => set({ city: v }))}
+              {field("المنطقة", d.area, (v) => set({ area: v }))}
+            </div>
+            {field("العنوان", d.address, (v) => set({ address: v }), true)}
+            <div dir="ltr" className="text-[11px] text-fg-muted">
+              {data?.source === "ai"
+                ? "Written in Arabic by AI from the Shopify name and address. Check them before confirming."
+                : data?.source === "saved"
+                  ? "Shipment you approved before."
+                  : "Converted to Arabic with the built-in name and address list. Check the spelling before confirming (add a Claude key, ANTHROPIC_API_KEY, on Netlify for a proper translation)."}
+              {!qemmahConnected && " El Qemmah's API isn't connected yet, so after confirming you enter it in El Qemmah and add the tracking number here."}
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </Modal>
   );
 }
 

@@ -1,9 +1,10 @@
 import { config, qemmahConfigured, whatsappConfigured } from "@/lib/config";
 import { adminOrderUrl } from "@/lib/shopify/client";
-import { addOrderTags, setMetafields } from "@/lib/shopify/mutations";
+import { addOrderTags, deleteMetafields, setMetafields } from "@/lib/shopify/mutations";
 import { getFlowOrder, listFlowOrders, removeOrderTags, type FlowOrder } from "@/lib/shopify/confirm-orders";
 import { classifyByRules, suggestWithClaude, type Classification } from "./classify";
 import { createQemmahShipment, findZone, getQemmahSettings, QemmahNotConfigured } from "./qemmah";
+import { buildShipmentDraft, checkDraft, type ShipmentDraft } from "./shipment-draft";
 import {
   addEvent,
   addUnmatched,
@@ -67,7 +68,7 @@ async function waText(to: string, text: string) {
 export function templateParams(o: FlowOrder): string[] {
   const items = o.lines.map((l) => `${l.quantity}× ${l.title}${l.variantTitle ? ` (${l.variantTitle})` : ""}`).join("، ");
   const a = o.address;
-  const address = [a?.address1, a?.address2, a?.city, a?.province].filter(Boolean).join("، ");
+  const address = [a?.address1, a?.address2, a?.city, a?.province].filter((v) => v && v.trim() !== "0").join("، ");
   // Same order as the approved template: {{1}} first name, {{2}} items, {{3}} address, {{4}} total.
   return [
     o.firstName || o.customerName?.split(" ")[0] || "عميلنا",
@@ -75,6 +76,42 @@ export function templateParams(o: FlowOrder): string[] {
     address || "-",
     `${new Intl.NumberFormat("en-EG", { maximumFractionDigits: 2 }).format(o.total)} جنيه`,
   ];
+}
+
+/** The approved template's text. Keep in step with cupcairo_order_confirmation in WhatsApp Manager. */
+const TEMPLATE_BODY = `اهلاً {{1}}
+شكرا لاختيارك CupCairo
+بنأكد مع حضرتك الأوردر علشان يتم شحنه
+تفاصيل الاوردر:
+{{2}}
+
+العنوان:
+{{3}}
+
+الاجمالي {{4}}
+
+مظبوط؟`;
+const TEMPLATE_BUTTONS = ["تأكيد الطلب", "إلغاء الطلب"];
+
+/** Exactly what Send WhatsApp would send for this order, and to whom. Nothing is sent. */
+export async function previewMessage(orderId: string) {
+  const order = await getFlowOrder(orderId);
+  if (!order) throw new Error("Order not found");
+  if (order.cancelledAt) throw new Error(`${order.name} is cancelled`);
+  if (order.confirmed === "true" || has(order, T.confirmed)) throw new Error(`${order.name} is already confirmed`);
+  const params = templateParams(order);
+  const customer = toWaId(order.phone);
+  return {
+    order: order.name,
+    body: params.reduce((text, p, i) => text.replaceAll(`{{${i + 1}}}`, p), TEMPLATE_BODY),
+    buttons: TEMPLATE_BUTTONS,
+    customer: customer ? `+${customer}` : null,
+    customerPhone: order.phone,
+    sendsTo: customer ? `+${testWaId() ?? customer}` : null,
+    testMode: Boolean(testWaId()),
+    dryRun: dry(),
+    template: `${config.whatsapp.templateName} (${config.whatsapp.templateLang})`,
+  };
 }
 
 // ---------- sending ----------
@@ -228,7 +265,10 @@ async function applyLabel(record: FlowRecord, c: Classification, replyId: string
 
 // ---------- confirm / review / ship ----------
 
-export async function confirmOrder(orderId: string, by: "auto" | "admin", existing?: FlowRecord) {
+const isConfirmed = (o: FlowOrder, r: FlowRecord | null | undefined) =>
+  r?.status === "confirmed" || o.confirmed === "true" || has(o, T.confirmed);
+
+export async function confirmOrder(orderId: string, by: "auto" | "admin", existing?: FlowRecord, opts: { ship?: boolean } = {}) {
   const order = await getFlowOrder(orderId);
   if (!order) throw new Error("Order not found");
   if (order.cancelledAt) throw new Error(`${order.name} is cancelled`);
@@ -254,30 +294,63 @@ export async function confirmOrder(orderId: string, by: "auto" | "admin", existi
   }
   await saveRecord(record);
 
-  if (config.qemmah.autoShip && !order.tracking && !has(order, T.shipped)) {
+  if (opts.ship !== false && config.qemmah.autoShip && !order.tracking && !has(order, T.shipped)) {
     await shipOrder(orderId, by, { order, record }).catch(() => {});
   }
   return { order: order.name };
 }
 
-export async function shipOrder(orderId: string, by: "auto" | "admin", pre?: { order: FlowOrder; record: FlowRecord }) {
+/** The shipment the admin will see before confirming: saved one if approved before, else built from the order. */
+export async function draftShipment(orderId: string) {
+  const order = await getFlowOrder(orderId);
+  if (!order) throw new Error("Order not found");
+  if (order.cancelledAt) throw new Error(`${order.name} is cancelled`);
+  const record = await getRecord(orderId);
+  if (order.tracking || record?.shipment?.tracking) throw new Error(`${order.name} already has a shipment`);
+  const saved = record?.shipment?.draft;
+  const { draft, source } = saved ? { draft: { ...saved, packageValue: order.total }, source: "saved" as const } : await buildShipmentDraft(order);
+  return { order: order.name, confirmed: isConfirmed(order, record), draft, source };
+}
+
+/**
+ * Add the order to El Qemmah with the shipment the admin checked (`draft`). An unconfirmed order is
+ * confirmed by the admin first. Automatic shipping (QEMMAH_AUTO_SHIP) builds the draft itself.
+ */
+export async function shipOrder(
+  orderId: string,
+  by: "auto" | "admin",
+  pre?: { order: FlowOrder; record: FlowRecord },
+  input?: Partial<ShipmentDraft>,
+) {
   const order = pre?.order ?? (await getFlowOrder(orderId));
   if (!order) throw new Error("Order not found");
+  if (order.cancelledAt) throw new Error(`${order.name} is cancelled`);
   const record = pre?.record ?? (await getRecord(orderId)) ?? newRecord(order, toWaId(order.phone));
-  const confirmed = record.status === "confirmed" || order.confirmed === "true" || has(order, T.confirmed);
-  if (!confirmed) throw new Error(`${order.name} isn't confirmed yet. Shipments are only created after a confirmation.`);
   if (order.tracking || record.shipment?.tracking) throw new Error(`${order.name} already has a shipment`);
 
+  const draft = input ? checkDraft(order, input) : (await buildShipmentDraft(order)).draft;
+  if (!isConfirmed(order, record)) {
+    if (by !== "admin") throw new Error(`${order.name} isn't confirmed yet. Shipments are only created after a confirmation.`);
+    await confirmOrder(orderId, "admin", record, { ship: false });
+  }
+
+  record.shipment = { ...record.shipment, draft, approvedAt: new Date().toISOString(), error: undefined };
+  addEvent(record, "shipment", `Shipment ${by === "admin" ? "approved" : "prepared"}: ${draft.recipientName}، ${draft.area}، ${draft.city}`, by);
   try {
-    const { tracking } = await createQemmahShipment(order);
+    const { tracking } = await createQemmahShipment(draft);
     await saveTracking(orderId, tracking, by, record);
     return { order: order.name, tracking };
   } catch (e) {
-    record.shipment = { ...record.shipment, error: errText(e), at: new Date().toISOString() };
-    addEvent(record, e instanceof QemmahNotConfigured ? "shipment" : "error", errText(e), by);
+    const waiting = e instanceof QemmahNotConfigured;
+    if (waiting) addEvent(record, "shipment", "El Qemmah API isn't connected yet: enter this shipment in El Qemmah, then add the tracking number");
+    else {
+      record.shipment.error = errText(e);
+      addEvent(record, "error", errText(e), by);
+    }
     await saveRecord(record);
     await tagAdd(orderId, [T.shipPending]);
-    throw e;
+    if (!waiting) throw e;
+    return { order: order.name, tracking: null, waiting: true };
   }
 }
 
@@ -291,6 +364,26 @@ export async function saveTracking(orderId: string, tracking: string, by: "auto"
   record.shipment = { tracking: value, at: new Date().toISOString() };
   addEvent(record, "tracking", `El Qemmah shipment ${value}`, by);
   await saveRecord(record);
+}
+
+/** Undo a confirmation made by mistake: the order goes back to New / Waiting reply. Not once it has a shipment. */
+export async function unconfirmOrder(orderId: string) {
+  const order = await getFlowOrder(orderId);
+  if (!order) throw new Error("Order not found");
+  const record = (await getRecord(orderId)) ?? newRecord(order, toWaId(order.phone));
+  if (order.tracking || record.shipment?.tracking || has(order, T.shipped) || order.fulfillmentStatus === "FULFILLED") {
+    throw new Error(`${order.name} already has a shipment, so it can't go back to not confirmed`);
+  }
+  if (!dry()) {
+    await deleteMetafields([{ ownerId: orderId, namespace: config.confirmation.namespace, key: config.confirmation.key }]);
+  }
+  await tagRemove(orderId, [T.confirmed, T.shipPending]);
+  record.status = "sent";
+  record.attention = undefined;
+  record.shipment = undefined;
+  addEvent(record, "note", "Confirmation undone", "admin");
+  await saveRecord(record);
+  return { order: order.name };
 }
 
 export async function markCancelRequest(orderId: string) {
@@ -383,6 +476,8 @@ export type BoardItem = {
   zone: string | null;
   tracking: string | null;
   shipError: string | null;
+  /** The shipment the admin approved, while it has no tracking number yet. */
+  shipment: { draft: ShipmentDraft; approvedAt: string | null } | null;
   tags: string[];
   adminUrl: string;
   record: Pick<FlowRecord, "status" | "sentAt" | "reminderAt" | "lastInboundAt" | "replies" | "suggestion" | "events" | "attention"> | null;
@@ -435,6 +530,7 @@ export async function loadBoard(days = 14) {
       zone: zone?.label ?? null,
       tracking: o.tracking || r?.shipment?.tracking || null,
       shipError: r?.shipment?.tracking ? null : (r?.shipment?.error ?? null),
+      shipment: r?.shipment?.draft && !r.shipment.tracking ? { draft: r.shipment.draft, approvedAt: r.shipment.approvedAt ?? null } : null,
       tags: o.tags,
       adminUrl: adminOrderUrl(o.legacyId),
       record: r

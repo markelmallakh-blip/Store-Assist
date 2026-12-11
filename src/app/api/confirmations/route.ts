@@ -2,24 +2,33 @@ import { handle } from "@/lib/api";
 import {
   clearReview,
   confirmOrder,
+  draftShipment,
   loadBoard,
   markCancelRequest,
+  previewMessage,
   runCycle,
   saveTracking,
   sendForOrder,
   shipOrder,
+  unconfirmOrder,
 } from "@/lib/confirm/flow";
 import { getQemmahSettings, saveQemmahSettings, type QemmahSettings } from "@/lib/confirm/qemmah";
 import { dismissUnmatched } from "@/lib/confirm/store";
+import type { ShipmentDraft } from "@/lib/confirm/shipment-draft";
 
 export const maxDuration = 120;
 
 export const GET = handle(async (request: Request) => {
+  const params = new URL(request.url).searchParams;
+  const draftFor = params.get("draft");
+  if (draftFor) return draftShipment(draftFor);
+  const messageFor = params.get("message");
+  if (messageFor) return previewMessage(messageFor);
   const days = Math.min(60, Math.max(1, Number(new URL(request.url).searchParams.get("days")) || 14));
   return loadBoard(days);
 });
 
-type Body = { action: string; orderId?: string; tracking?: string; id?: string; settings?: QemmahSettings };
+type Body = { action: string; orderId?: string; tracking?: string; id?: string; settings?: QemmahSettings; draft?: Partial<ShipmentDraft> };
 
 export const POST = handle(async (request: Request) => {
   const body = (await request.json()) as Body;
@@ -34,9 +43,16 @@ export const POST = handle(async (request: Request) => {
     case "confirm":
       needOrder();
       return confirmOrder(orderId, "admin");
+    case "unconfirm":
+      needOrder();
+      return unconfirmOrder(orderId);
+    case "draft-shipment":
+      needOrder();
+      return draftShipment(orderId);
     case "ship":
       needOrder();
-      return shipOrder(orderId, "admin");
+      if (!body.draft) throw new Error("Check the shipment details first");
+      return shipOrder(orderId, "admin", undefined, body.draft);
     case "tracking":
       needOrder();
       await saveTracking(orderId, body.tracking ?? "", "admin");

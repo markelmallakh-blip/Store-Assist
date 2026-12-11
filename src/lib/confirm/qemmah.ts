@@ -1,15 +1,16 @@
 import { config } from "@/lib/config";
 import { readJson, writeJson } from "@/lib/app-store";
 import type { FlowOrder } from "@/lib/shopify/confirm-orders";
+import type { ShipmentDraft } from "./shipment-draft";
 
 /**
  * El Qemmah Express (القمة الإماراتية اكسبريس) on the Accurate logistics system.
  * CupCairo = customer code 993, branch Maadi, type MERCHANT.
  *
- * The payload mapping below follows the "create shipment" form in their dashboard. The HTTP call is
+ * The admin approves every shipment on the Orders page first (see shipment-draft.ts). The HTTP call is
  * NOT finished: the exact SaveShipment mutation, auth header and response field need El Qemmah's API
- * docs and token. Until QEMMAH_ADAPTER_READY=1 every confirmed order is tagged ship-pending and the
- * admin can enter the tracking number by hand on the Orders page.
+ * docs and token. Until QEMMAH_ADAPTER_READY=1 an approved shipment is tagged ship-pending and the
+ * admin enters it in El Qemmah and adds the tracking number by hand.
  */
 
 export class QemmahNotConfigured extends Error {
@@ -76,51 +77,31 @@ export function findZone(order: FlowOrder, zones: ZoneRule[]): ZoneRule | null {
   return zones.find((z) => z.match.split(",").some((m) => norm(m) && hay.includes(norm(m)))) ?? null;
 }
 
-/** Build the shipment input from the order. Throws with a readable reason when something is missing. */
-export function buildShipmentInput(order: FlowOrder, s: QemmahSettings) {
-  const zone = findZone(order, s.zones);
-  if (!zone) throw new Error(`No El Qemmah zone matches "${order.address?.city ?? ""} / ${order.address?.province ?? ""}". Add it under Shipping zones.`);
-  const d = s.defaults;
-  const grams = order.lines.reduce((sum, l) => sum + (l.grams ?? 0) * l.quantity, 0);
-  const pieces = order.lines.reduce((sum, l) => sum + l.quantity, 0);
-  const a = order.address;
+/**
+ * The shipment exactly as the admin approved it: the four fixed choices, the package value and the
+ * recipient's name, city, area and address. Nothing else is sent; sender data stays as El Qemmah has it.
+ */
+export function buildShipmentInput(draft: ShipmentDraft) {
+  // TODO(qemmah) 4: El Qemmah may want codes/ids instead of these Arabic labels (type, payment, price
+  // type, openable, city and area). Map them here once their API docs arrive.
   return {
-    // Field names are our best reading of the dashboard form; rename to match SaveShipment once the docs arrive.
-    date: new Date().toISOString().slice(0, 10),
-    refNumber: order.name.replace(/^#/, ""), // الرقم المرجعي = Shopify order number
-    typeCode: d.shipmentTypeCode,
-    serviceId: d.serviceId,
-    priceTypeCode: d.priceTypeCode,
-    paymentTypeCode: d.paymentTypeCode,
-    openableCode: d.openable ? "Y" : "N",
-    description: order.lines.map((l) => `${l.quantity}x ${l.title}`).join(", ").slice(0, 250) || d.description,
-    weight: grams ? Math.max(0.5, Math.round(grams / 100) / 10) : d.weightKg,
-    length: d.lengthCm,
-    width: d.widthCm,
-    height: d.heightCm,
-    piecesCount: Math.max(1, pieces),
-    packageValue: order.total, // قيمة الطرد
-    amount: order.outstanding, // المبلغ المطلوب تحصيله
-    notes: order.note?.slice(0, 250) ?? "",
-    senderName: d.sender.name,
-    senderMobile: d.sender.mobile,
-    senderAddress: d.sender.address,
-    senderZoneId: d.sender.zoneId,
-    senderSubzoneId: d.sender.subzoneId,
-    recipientName: a?.name ?? order.customerName ?? "",
-    recipientMobile: (a?.phone ?? order.phone ?? "").replace(/\s+/g, ""),
-    recipientAddress: [a?.address1, a?.address2].filter(Boolean).join(", "),
-    recipientZoneId: zone.zoneId,
-    recipientSubzoneId: zone.subzoneId,
+    type: draft.orderType,
+    paymentType: draft.paymentType,
+    packageValue: draft.packageValue,
+    priceType: draft.priceType,
+    openable: draft.openable,
+    recipientName: draft.recipientName,
+    recipientMobile: draft.mobile,
+    recipientCity: draft.city,
+    recipientArea: draft.area,
+    recipientAddress: draft.address,
   };
 }
 
 export type ShipmentResult = { tracking: string; raw?: unknown };
 
-export async function createQemmahShipment(order: FlowOrder): Promise<ShipmentResult> {
-  const settings = await getQemmahSettings();
-  // Build first so a missing zone is reported even before the API is connected.
-  const input = buildShipmentInput(order, settings);
+export async function createQemmahShipment(draft: ShipmentDraft): Promise<ShipmentResult> {
+  const input = buildShipmentInput(draft);
   if (!config.qemmah.ready || !config.qemmah.token) throw new QemmahNotConfigured();
 
   // TODO(qemmah) 1: confirm the mutation name and input type from El Qemmah's docs.

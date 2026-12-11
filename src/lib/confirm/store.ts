@@ -1,3 +1,4 @@
+import type { ShipmentDraft } from "./shipment-draft";
 import { config } from "@/lib/config";
 import { listKeys, readJson, writeJson } from "@/lib/app-store";
 import type { Classification } from "./classify";
@@ -39,7 +40,7 @@ export type FlowRecord = {
   suggestion?: Classification & { replyId: string };
   /** Something after confirmation needs a look (e.g. a cancel request after confirming). */
   attention?: string;
-  shipment?: { tracking?: string; at?: string; error?: string };
+  shipment?: { tracking?: string; at?: string; error?: string; draft?: ShipmentDraft; approvedAt?: string };
   events: FlowEvent[];
 };
 
