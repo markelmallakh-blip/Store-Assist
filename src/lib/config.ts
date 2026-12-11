@@ -87,6 +87,8 @@ export const config = {
     // Create the shipment right after a customer confirms. Off: the admin checks each shipment first.
     autoShip: bool(process.env.QEMMAH_AUTO_SHIP, false),
     trackingUrl: process.env.QEMMAH_TRACKING_URL || "",
+    // Where "Add to shipment" opens El Qemmah to enter the shipment by hand.
+    dashboardUrl: process.env.QEMMAH_DASHBOARD_URL || "https://qimmah.lg.accuratess.com/admin",
   },
 
   // How far back to look for open orders.

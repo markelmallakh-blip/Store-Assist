@@ -568,6 +568,7 @@ export async function loadBoard(days = 14) {
       reminderHours: config.confirmFlow.reminderAfterHours,
       giveUpHours: config.confirmFlow.giveUpAfterHours,
       trackingUrl: config.qemmah.trackingUrl,
+      qemmahUrl: config.qemmah.dashboardUrl,
     },
   };
 }

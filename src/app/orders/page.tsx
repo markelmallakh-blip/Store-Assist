@@ -411,6 +411,7 @@ function OrderCard({
         <ShipmentModal
           item={item}
           qemmahConnected={setup.qemmah}
+          qemmahUrl={setup.qemmahUrl}
           onClose={() => setShipOpen(false)}
           onDone={(msg) => {
             setShipOpen(false);
@@ -508,16 +509,51 @@ function MessageModal({ item, onClose, onDone, onError }: { item: BoardItem; onC
 
 type DraftResponse = { order: string; confirmed: boolean; draft: ShipmentDraft; source: "ai" | "shopify" | "saved" };
 
-/** Shows exactly what goes to El Qemmah; the admin can fix the recipient fields, then confirms. */
+/** Tap to copy one value (to paste it into El Qemmah's form). */
+function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) {
+  const [copied, setCopied] = useState(false);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // Older browsers: select-and-copy through a hidden field.
+      const t = document.createElement("textarea");
+      t.value = text;
+      document.body.appendChild(t);
+      t.select();
+      document.execCommand("copy");
+      t.remove();
+    }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1500);
+  }
+  return (
+    <button
+      type="button"
+      onClick={copy}
+      disabled={!text}
+      className={`shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium ring-1 ring-inset transition disabled:opacity-40 ${copied ? "text-green ring-green/40" : "text-fg-muted ring-line-strong hover:text-fg"}`}
+    >
+      {copied ? "Copied" : label}
+    </button>
+  );
+}
+
+/**
+ * Shows exactly what goes to El Qemmah. The admin fixes the recipient fields and confirms. Until El Qemmah's
+ * API is connected, confirming opens their site in a new tab and keeps every value here, one tap to copy.
+ */
 function ShipmentModal({
   item,
   qemmahConnected,
+  qemmahUrl,
   onClose,
   onDone,
   onError,
 }: {
   item: BoardItem;
   qemmahConnected: boolean;
+  qemmahUrl: string;
   onClose: () => void;
   onDone: (msg: string) => void;
   onError: (msg: string) => void;
@@ -525,39 +561,72 @@ function ShipmentModal({
   const { data, error, loading } = useApi<DraftResponse>(`/api/confirmations?draft=${encodeURIComponent(item.orderId)}`);
   const [edit, setEdit] = useState<Partial<ShipmentDraft> | null>(null);
   const [saving, setSaving] = useState(false);
+  // An approved shipment opens straight in copy mode.
+  const [approved, setApproved] = useState(Boolean(item.shipment));
+  const [justApproved, setJustApproved] = useState(false);
+  const finish = () => (justApproved ? onDone(`${item.name} approved for shipping`) : onClose());
   const d = data ? { ...data.draft, ...edit } : null;
   const set = (patch: Partial<ShipmentDraft>) => setEdit({ ...edit, ...patch });
+  const value = d ? String(d.packageValue) : "";
 
   async function confirm() {
     if (!d) return;
+    // Open the tab inside the tap itself, or phones block it as a pop-up.
+    if (!qemmahConnected) window.open(qemmahUrl, "_blank", "noopener");
     setSaving(true);
     try {
       const res = await api<{ tracking: string | null }>("/api/confirmations", {
         json: { action: "ship", orderId: item.orderId, draft: { recipientName: d.recipientName, mobile: d.mobile, city: d.city, area: d.area, address: d.address } },
       });
-      onDone(res.tracking ? `${item.name} shipped · ${res.tracking}` : `${item.name} approved for shipping`);
+      if (res.tracking) onDone(`${item.name} shipped · ${res.tracking}`);
+      else {
+        setApproved(true);
+        setJustApproved(true);
+      }
     } catch (e) {
       onError(e instanceof Error ? e.message : String(e));
+    } finally {
       setSaving(false);
     }
   }
 
+  const allText = d
+    ? [
+        `نوع الطلب: ${d.orderType}`,
+        `نوع الدفع: ${d.paymentType}`,
+        `قيمة الطرد: ${value}`,
+        `نوع السعر: ${d.priceType}`,
+        `امكانية فتح الطرد: ${d.openable}`,
+        `المستلم: ${d.recipientName}`,
+        `الموبايل: ${d.mobile}`,
+        `المدينة: ${d.city}`,
+        `المنطقة: ${d.area}`,
+        `العنوان: ${d.address}`,
+      ].join("\n")
+    : "";
+
   const input = "h-9 w-full rounded-lg bg-surface-2 px-2.5 text-sm ring-1 ring-inset ring-line-strong outline-none focus:ring-2 focus:ring-neon";
-  const fixed = (label: string, value: React.ReactNode) => (
+  const fixed = (label: string, shown: React.ReactNode, copy?: string) => (
     <div className="flex items-center justify-between gap-3 py-1.5 text-sm">
       <span className="text-fg-muted">{label}</span>
-      <span className="font-medium">{value}</span>
+      <span className="flex items-center gap-2 font-medium">
+        {shown}
+        {copy !== undefined && <CopyButton text={copy} label="نسخ" />}
+      </span>
     </div>
   );
-  const field = (label: string, value: string, on: (v: string) => void, area = false, tel = false) => (
+  const field = (label: string, val: string, on: (v: string) => void, kind: "text" | "area" | "tel" = "text") => (
     <label className="block">
-      <span className="mb-1 block text-[11px] font-medium text-fg-muted">{label}</span>
-      {tel ? (
-        <input dir="ltr" type="tel" inputMode="tel" className={`${input} text-right tabular-nums`} value={value ?? ""} onChange={(e) => on(e.target.value)} />
-      ) : area ? (
-        <textarea dir="auto" rows={2} className={`${input} h-auto py-2`} value={value} onChange={(e) => on(e.target.value)} />
+      <span className="mb-1 flex items-center justify-between gap-2 text-[11px] font-medium text-fg-muted">
+        {label}
+        <CopyButton text={val ?? ""} label="نسخ" />
+      </span>
+      {kind === "tel" ? (
+        <input dir="ltr" type="tel" inputMode="tel" className={`${input} text-right tabular-nums`} value={val ?? ""} onChange={(e) => on(e.target.value)} />
+      ) : kind === "area" ? (
+        <textarea dir="auto" rows={2} className={`${input} h-auto py-2`} value={val} onChange={(e) => on(e.target.value)} />
       ) : (
-        <input dir="auto" className={input} value={value} onChange={(e) => on(e.target.value)} />
+        <input dir="auto" className={input} value={val} onChange={(e) => on(e.target.value)} />
       )}
     </label>
   );
@@ -565,16 +634,34 @@ function ShipmentModal({
   return (
     <Modal
       title={`Add ${item.name} to El Qemmah`}
-      onClose={onClose}
+      onClose={finish}
       footer={
-        <>
-          <Button size="sm" variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button size="sm" variant="primary" loading={saving} disabled={!d} onClick={confirm}>
-            <IconCheck className="size-4" /> {data && !data.confirmed ? "Confirm order & shipment" : "Confirm shipment"}
-          </Button>
-        </>
+        approved ? (
+          <>
+            <LinkButton href={qemmahUrl} external>
+              <IconExternal className="size-4" /> Open El Qemmah
+            </LinkButton>
+            <Button size="sm" variant="primary" onClick={finish}>
+              Done
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button size="sm" variant="ghost" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button size="sm" variant="primary" loading={saving} disabled={!d} onClick={confirm}>
+              <IconCheck className="size-4" />{" "}
+              {qemmahConnected
+                ? data && !data.confirmed
+                  ? "Confirm order & shipment"
+                  : "Confirm shipment"
+                : data && !data.confirmed
+                  ? "Confirm order & open El Qemmah"
+                  : "Confirm & open El Qemmah"}
+            </Button>
+          </>
+        )
       }
     >
       {loading && !data ? (
@@ -586,36 +673,49 @@ function ShipmentModal({
         <ErrorBox message={error} />
       ) : d ? (
         <div dir="rtl" className="space-y-4 text-start">
-          {data && !data.confirmed && (
-            <div dir="ltr" className="rounded-lg bg-amber/10 px-3 py-2 text-xs text-amber ring-1 ring-inset ring-amber/30">
-              The customer hasn&apos;t confirmed this order yet. Confirming here also marks it confirmed in Shopify.
+          {approved ? (
+            <div dir="ltr" className="rounded-lg bg-green/10 px-3 py-2 text-xs text-green ring-1 ring-inset ring-green/30">
+              Approved. Open El Qemmah, tap <b>نسخ</b> next to each field below and paste it into their form. Then come back and use{" "}
+              <b>Enter tracking</b> on this order.
             </div>
+          ) : (
+            data &&
+            !data.confirmed && (
+              <div dir="ltr" className="rounded-lg bg-amber/10 px-3 py-2 text-xs text-amber ring-1 ring-inset ring-amber/30">
+                The customer hasn&apos;t confirmed this order yet. Confirming here also marks it confirmed in Shopify.
+              </div>
+            )
           )}
           <div className="divide-y divide-line rounded-xl bg-surface-2 px-3">
             {fixed("نوع الطلب", d.orderType)}
             {fixed("نوع الدفع", d.paymentType)}
-            {fixed("قيمة الطرد", <bdi>{money(d.packageValue)}</bdi>)}
+            {fixed("قيمة الطرد", <bdi>{money(d.packageValue)}</bdi>, value)}
             {fixed("نوع السعر", d.priceType)}
             {fixed("امكانية فتح الطرد", d.openable)}
             {fixed("بيانات الراسل", <span className="text-fg-muted">بدون تغيير</span>)}
           </div>
           <div className="space-y-3">
-            <div className="text-sm font-semibold">بيانات المستلم</div>
+            <div className="flex items-center justify-between">
+              <div className="text-sm font-semibold">بيانات المستلم</div>
+              <CopyButton text={allText} label="نسخ الكل" />
+            </div>
             {field("المستلم", d.recipientName, (v) => set({ recipientName: v }))}
-            {field("موبايل المستلم", d.mobile, (v) => set({ mobile: v }), false, true)}
+            {field("موبايل المستلم", d.mobile, (v) => set({ mobile: v }), "tel")}
             <div className="grid grid-cols-2 gap-2">
               {field("المدينة", d.city, (v) => set({ city: v }))}
               {field("المنطقة", d.area, (v) => set({ area: v }))}
             </div>
-            {field("العنوان", d.address, (v) => set({ address: v }), true)}
-            <div dir="ltr" className="text-[11px] text-fg-muted">
-              {data?.source === "ai"
-                ? "Written in Arabic by AI from the Shopify name and address. Check them before confirming."
-                : data?.source === "saved"
-                  ? "Shipment you approved before."
-                  : "Converted to Arabic with the built-in name and address list. Check the spelling before confirming (add a Claude key, ANTHROPIC_API_KEY, on Netlify for a proper translation)."}
-              {!qemmahConnected && " El Qemmah's API isn't connected yet, so after confirming you enter it in El Qemmah and add the tracking number here."}
-            </div>
+            {field("العنوان", d.address, (v) => set({ address: v }), "area")}
+            {!approved && (
+              <div dir="ltr" className="text-[11px] text-fg-muted">
+                {data?.source === "ai"
+                  ? "Written in Arabic by AI from the Shopify name and address. Check them before confirming."
+                  : data?.source === "saved"
+                    ? "Shipment you approved before."
+                    : "Converted to Arabic with the built-in name and address list. Check the spelling before confirming (add a Claude key, ANTHROPIC_API_KEY, on Netlify for a proper translation)."}
+                {!qemmahConnected && " Confirming opens El Qemmah in a new tab; the details stay here to copy."}
+              </div>
+            )}
           </div>
         </div>
       ) : null}
