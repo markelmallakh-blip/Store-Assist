@@ -1,6 +1,7 @@
 import { handle } from "@/lib/api";
 import {
   clearReview,
+  d360Setup,
   confirmOrder,
   draftShipment,
   loadBoard,
@@ -44,6 +45,12 @@ export const POST = handle(async (request: Request) => {
     case "confirm":
       needOrder();
       return confirmOrder(orderId, "admin");
+    case "d360-webhook":
+      return d360Setup("webhook");
+    case "d360-template":
+      return d360Setup("template");
+    case "d360-status":
+      return d360Setup("status");
     case "number-status":
       return numberStatus();
     case "register-number":

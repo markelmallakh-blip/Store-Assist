@@ -1,7 +1,7 @@
 import { after, NextResponse } from "next/server";
 import { config } from "@/lib/config";
 import { handleWebhook } from "@/lib/confirm/flow";
-import { parseWebhook, verifySignature } from "@/lib/confirm/whatsapp";
+import { parseWebhook, verifySignature, verifyWebhookToken } from "@/lib/confirm/whatsapp";
 
 export const maxDuration = 60;
 
@@ -17,12 +17,13 @@ export async function GET(request: Request) {
 /** Customer replies and delivery statuses. Stored as data only; nobody chats with the customer. */
 export async function POST(request: Request) {
   const body = await request.text();
-  if (!verifySignature(body, request.headers.get("x-hub-signature-256"))) {
+  // Meta signs with the app secret; 360dialog sends the token we set when connecting its webhook.
+  if (!verifySignature(body, request.headers.get("x-hub-signature-256")) && !verifyWebhookToken(request.headers.get("x-webhook-token"))) {
     return NextResponse.json({ error: "invalid signature" }, { status: 401 });
   }
   const { messages, statuses } = parseWebhook(JSON.parse(body));
   if (messages.length || statuses.length) {
-    // Answer Meta right away; process after the response.
+    // Answer right away (360dialog retries after 5 s); process after the response.
     after(async () => {
       try {
         await handleWebhook(messages, statuses);

@@ -37,6 +37,12 @@ export const config = {
 
   // WhatsApp order confirmation (Meta WhatsApp Cloud API). See .env.example.
   whatsapp: {
+    // 360dialog (a WhatsApp partner; needed for coexistence with the WhatsApp Business app). When its API key
+    // is set, messages go through 360dialog instead of Meta directly.
+    d360Key: process.env.D360_API_KEY || "",
+    d360Url: (process.env.D360_API_URL || "https://waba-v2.360dialog.io").replace(/\/$/, ""),
+    // 360dialog doesn't sign webhooks: it sends this token in a header we set when connecting the webhook.
+    webhookToken: derive("wa-hook", process.env.D360_API_KEY).slice(0, 40),
     token: process.env.WHATSAPP_TOKEN || "",
     phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID || "",
     // Meta app secret: checks the X-Hub-Signature-256 of incoming webhooks.
@@ -150,7 +156,8 @@ function derive(purpose: string, from: string | undefined) {
 export const sheetEnabled = () => Boolean(config.sheet.id && config.sheet.serviceAccountJson);
 export const shopifyConfigured = () =>
   Boolean(config.shopify.domain && (config.shopify.adminToken || (config.shopify.clientId && config.shopify.clientSecret)));
-export const whatsappConfigured = () => Boolean(config.whatsapp.token && config.whatsapp.phoneNumberId);
+export const whatsappProvider = (): "360dialog" | "meta" => (config.whatsapp.d360Key ? "360dialog" : "meta");
+export const whatsappConfigured = () => Boolean(config.whatsapp.d360Key || (config.whatsapp.token && config.whatsapp.phoneNumberId));
 export const qemmahConfigured = () => Boolean(config.qemmah.ready && config.qemmah.token);
 export const claudeConfigured =() => Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
 export const openaiConfigured = () => Boolean(process.env.OPENAI_API_KEY);

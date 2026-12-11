@@ -1,4 +1,4 @@
-import { config, qemmahConfigured, whatsappConfigured } from "@/lib/config";
+import { config, qemmahConfigured, whatsappConfigured, whatsappProvider } from "@/lib/config";
 import { adminOrderUrl } from "@/lib/shopify/client";
 import { addOrderTags, deleteMetafields, setMetafields } from "@/lib/shopify/mutations";
 import { getFlowOrder, listFlowOrders, removeOrderTags, type FlowOrder } from "@/lib/shopify/confirm-orders";
@@ -16,7 +16,16 @@ import {
   saveRecord,
   type FlowRecord,
 } from "./store";
-import { sendConfirmationTemplate, sendText, toWaId, type InboundMessage, type StatusUpdate } from "./whatsapp";
+import {
+  connect360Webhook,
+  list360Templates,
+  sendConfirmationTemplate,
+  sendText,
+  submit360Template,
+  toWaId,
+  type InboundMessage,
+  type StatusUpdate,
+} from "./whatsapp";
 
 /**
  * The order confirmation flow:
@@ -92,6 +101,41 @@ const TEMPLATE_BODY = `اهلاً {{1}}
 
 مظبوط؟`;
 const TEMPLATE_BUTTONS = ["تأكيد الطلب", "إلغاء الطلب"];
+
+/** The template as Meta reviews it: utility, Arabic, 4 variables, Confirm / Cancel quick replies. */
+function templateDefinition() {
+  return {
+    name: config.whatsapp.templateName,
+    category: "UTILITY",
+    language: config.whatsapp.templateLang,
+    components: [
+      {
+        type: "BODY",
+        text: TEMPLATE_BODY,
+        example: { body_text: [["أحمد", "2× illy Classico Espresso Ground 250g", "15 شارع 9، المعادي، القاهرة", "1,225 جنيه"]] },
+      },
+      { type: "BUTTONS", buttons: TEMPLATE_BUTTONS.map((text) => ({ type: "QUICK_REPLY", text })) },
+    ],
+  };
+}
+
+const webhookUrl = () => (config.appUrl ? `${config.appUrl}/api/webhooks/whatsapp` : "");
+
+/** 360dialog: connect the webhook, submit the template, or read the template's review status. */
+export async function d360Setup(action: "webhook" | "template" | "status") {
+  if (whatsappProvider() !== "360dialog") throw new Error("Set D360_API_KEY on Netlify first");
+  if (action === "webhook") {
+    if (!webhookUrl()) throw new Error("APP_URL isn't set, so the webhook address is unknown");
+    return connect360Webhook(webhookUrl());
+  }
+  if (action === "template") {
+    const existing = await list360Templates(config.whatsapp.templateName);
+    if (existing.some((t) => t.language === config.whatsapp.templateLang)) return { templates: existing, submitted: false };
+    await submit360Template(templateDefinition());
+    return { templates: await list360Templates(config.whatsapp.templateName), submitted: true };
+  }
+  return { templates: await list360Templates(config.whatsapp.templateName), submitted: false };
+}
 
 /** Exactly what Send WhatsApp would send for this order, and to whom. Nothing is sent. */
 export async function previewMessage(orderId: string) {
@@ -555,6 +599,7 @@ export async function loadBoard(days = 14) {
     qemmah,
     setup: {
       whatsapp: whatsappConfigured(),
+      provider: whatsappProvider(),
       whatsappSecret: Boolean(config.whatsapp.appSecret),
       dryRun: dry(),
       testPhone: testWaId(),

@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { config } from "@/lib/config";
+import { config, whatsappProvider } from "@/lib/config";
 
 /** Meta WhatsApp Cloud API: template + text sends, webhook signature check, Egyptian phone numbers. */
 
@@ -67,26 +67,84 @@ export async function registerNumber(pin: string) {
   return numberStatus();
 }
 
+/** Send one message through Meta's Cloud API or 360dialog (same message format, different address and key). */
 async function graph(body: Record<string, unknown>): Promise<string> {
-  const { token, phoneNumberId, graphVersion } = config.whatsapp;
-  if (!token || !phoneNumberId) throw new WhatsAppError("WhatsApp isn't connected (WHATSAPP_TOKEN / WHATSAPP_PHONE_NUMBER_ID).");
-  const res = await fetch(`https://graph.facebook.com/${graphVersion}/${phoneNumberId}/messages`, {
+  const { token, phoneNumberId, graphVersion, d360Key, d360Url } = config.whatsapp;
+  const via360 = whatsappProvider() === "360dialog";
+  if (!via360 && (!token || !phoneNumberId)) throw new WhatsAppError("WhatsApp isn't connected (WHATSAPP_TOKEN / WHATSAPP_PHONE_NUMBER_ID).");
+  const res = await fetch(via360 ? `${d360Url}/messages` : `https://graph.facebook.com/${graphVersion}/${phoneNumberId}/messages`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    headers: via360
+      ? { "Content-Type": "application/json", "D360-API-KEY": d360Key }
+      : { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
     body: JSON.stringify({ messaging_product: "whatsapp", recipient_type: "individual", ...body }),
     cache: "no-store",
   });
-  const json = (await res.json().catch(() => ({}))) as { messages?: { id: string }[]; error?: { message?: string; code?: number } };
+  const json = (await res.json().catch(() => ({}))) as {
+    messages?: { id: string }[];
+    error?: { message?: string; code?: number; error_data?: { details?: string } };
+    meta?: { developer_message?: string };
+  };
   if (json.error?.code === 133010) {
     throw new WhatsAppError("The sending number isn't registered with WhatsApp yet. Open Setup on the Orders page and press Register number.");
   }
   if (!res.ok || !json.messages?.[0]?.id) {
-    throw new WhatsAppError(`WhatsApp send failed (${res.status}${json.error?.code ? ` / ${json.error.code}` : ""}): ${json.error?.message ?? "no message id"}`);
+    const why = json.error?.error_data?.details ?? json.error?.message ?? json.meta?.developer_message ?? "no message id";
+    throw new WhatsAppError(`WhatsApp send failed (${res.status}${json.error?.code ? ` / ${json.error.code}` : ""}): ${why}`);
   }
   return json.messages[0].id;
 }
 
-/** The approved confirmation template with two quick-reply buttons carrying CONFIRM|<gid> and CANCEL|<gid>. */
+// ---------- 360dialog setup ----------
+
+async function d360<T>(path: string, init?: { method: "POST"; body: unknown }): Promise<T> {
+  const { d360Key, d360Url } = config.whatsapp;
+  if (!d360Key) throw new WhatsAppError("Set D360_API_KEY on Netlify first");
+  const res = await fetch(`${d360Url}${path}`, {
+    method: init?.method ?? "GET",
+    headers: { "Content-Type": "application/json", "D360-API-KEY": d360Key },
+    body: init ? JSON.stringify(init.body) : undefined,
+    cache: "no-store",
+  });
+  const json = (await res.json().catch(() => ({}))) as T & { error?: { message?: string; error_user_msg?: string }; meta?: { developer_message?: string } };
+  if (!res.ok) {
+    const why = json.error?.error_user_msg ?? json.error?.message ?? json.meta?.developer_message ?? res.statusText;
+    throw new WhatsAppError(`360dialog (${res.status}): ${why}`);
+  }
+  return json;
+}
+
+/** Point the number's webhook at the dashboard, with the token header our webhook route checks. */
+export async function connect360Webhook(url: string) {
+  await d360("/v1/configs/webhook", { method: "POST", body: { url, headers: { "X-Webhook-Token": config.whatsapp.webhookToken } } });
+  return { ok: true, url };
+}
+
+export type TemplateInfo = { name: string; language: string; status: string; reason: string | null };
+
+/** The account's templates with this name (any language), as 360dialog reports them. */
+export async function list360Templates(name: string): Promise<TemplateInfo[]> {
+  const json = await d360<Record<string, unknown>>(`/message_templates?limit=200`);
+  const rows = (Object.values(json).find(Array.isArray) ?? []) as { name?: string; language?: string; status?: string; rejected_reason?: string }[];
+  return rows
+    .filter((t) => t.name === name)
+    .map((t) => ({ name: t.name ?? name, language: t.language ?? "", status: t.status ?? "unknown", reason: t.rejected_reason && t.rejected_reason !== "NONE" ? t.rejected_reason : null }));
+}
+
+/** Submit a template for Meta's review through 360dialog (same definition format as Meta's). */
+export async function submit360Template(template: Record<string, unknown>) {
+  return d360<{ id?: string; status?: string }>("/message_templates", { method: "POST", body: template });
+}
+
+/** 360dialog webhooks carry the token we gave it; Meta's carry an app-secret signature. */
+export function verifyWebhookToken(header: string | null): boolean {
+  const token = config.whatsapp.webhookToken;
+  if (!token || !header) return false;
+  const a = Buffer.from(header);
+  const b = Buffer.from(token);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 export function sendConfirmationTemplate(to: string, params: string[], orderId: string) {
   return graph({
     to,
@@ -153,9 +211,13 @@ type WebhookBody = {
   }[];
 };
 
-export function parseWebhook(body: WebhookBody): { messages: InboundMessage[]; statuses: StatusUpdate[] } {
+type ChangeValue = NonNullable<NonNullable<NonNullable<WebhookBody["entry"]>[number]["changes"]>[number]["value"]>;
+
+export function parseWebhook(raw: WebhookBody & ChangeValue): { messages: InboundMessage[]; statuses: StatusUpdate[] } {
   const messages: InboundMessage[] = [];
   const statuses: StatusUpdate[] = [];
+  // Meta (and 360dialog's Cloud API) nest messages in entry[].changes[].value; older 360dialog payloads are flat.
+  const body: WebhookBody = raw.entry ? raw : { entry: [{ changes: [{ value: { messages: raw.messages, statuses: raw.statuses } }] }] };
   for (const entry of body.entry ?? []) {
     for (const change of entry.changes ?? []) {
       const v = change.value ?? {};

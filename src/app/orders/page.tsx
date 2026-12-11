@@ -772,6 +772,69 @@ function Row({ label, ok, children }: { label: string; ok?: boolean; children: R
   );
 }
 
+type TemplateInfo = { name: string; language: string; status: string; reason: string | null };
+
+/** 360dialog: connect the webhook to this dashboard and get the template approved, from any device. */
+function D360Row() {
+  const [templates, setTemplates] = useState<TemplateInfo[] | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  async function run(action: "d360-webhook" | "d360-template" | "d360-status") {
+    setBusy(action);
+    setErr(null);
+    setMsg(null);
+    try {
+      const res = await api<{ templates?: TemplateInfo[]; submitted?: boolean; url?: string }>("/api/confirmations", { json: { action } });
+      if (res.templates) setTemplates(res.templates);
+      if (action === "d360-webhook") setMsg(`Webhook connected: ${res.url}`);
+      if (action === "d360-template") setMsg(res.submitted ? "Template sent to Meta for review" : "The template is already there");
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  useEffect(() => {
+    api<{ templates: TemplateInfo[] }>("/api/confirmations", { json: { action: "d360-status" } }).then(
+      (r) => setTemplates(r.templates),
+      (e) => setErr(e instanceof Error ? e.message : String(e)),
+    );
+  }, []);
+
+  const approved = templates?.some((t) => t.status.toUpperCase() === "APPROVED");
+  return (
+    <Row label="360dialog" ok={templates ? Boolean(approved) : undefined}>
+      <div>Messages go through 360dialog (CupCairo&apos;s own number).</div>
+      <div className="mt-1 text-xs text-fg-muted">
+        Template:{" "}
+        {templates === null
+          ? "checking…"
+          : templates.length
+            ? templates.map((t) => `${t.language} ${t.status.toLowerCase()}${t.reason ? ` (${t.reason})` : ""}`).join(", ")
+            : "not created yet"}
+      </div>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <Button size="sm" variant="secondary" loading={busy === "d360-webhook"} onClick={() => run("d360-webhook")}>
+          Connect webhook
+        </Button>
+        {templates !== null && !templates.length && (
+          <Button size="sm" variant="secondary" loading={busy === "d360-template"} onClick={() => run("d360-template")}>
+            Submit template
+          </Button>
+        )}
+        <Button size="sm" variant="ghost" loading={busy === "d360-status"} onClick={() => run("d360-status")}>
+          Refresh
+        </Button>
+      </div>
+      {msg && <div className="mt-1 text-xs text-green">{msg}</div>}
+      {err && <div className="mt-1 text-xs text-pink">{err}</div>}
+    </Row>
+  );
+}
+
 type NumberStatus = { number: string | null; name: string | null; status: string | null; quality: string | null; platform: string | null };
 
 /** The sending number's state at Meta, with Register when it isn't connected yet. */
@@ -848,7 +911,7 @@ function SetupModal({ setup, onClose }: { setup: BoardData["setup"]; onClose: ()
           {setup.whatsapp ? "Connected" : <>Set {code("WHATSAPP_TOKEN")} and {code("WHATSAPP_PHONE_NUMBER_ID")} on Netlify</>}
           {setup.businessNumber && <div className="mt-1 text-xs text-fg-muted">Business number +{setup.businessNumber}</div>}
         </Row>
-        {setup.whatsapp && <NumberRow />}
+        {setup.whatsapp && (setup.provider === "360dialog" ? <D360Row /> : <NumberRow />)}
         <Row label="Test mode" ok={undefined}>
           {setup.testPhone ? (
             <>All messages go to +{setup.testPhone}. Remove {code("CONFIRM_TEST_PHONE")} to message real customers.</>
@@ -856,11 +919,11 @@ function SetupModal({ setup, onClose }: { setup: BoardData["setup"]; onClose: ()
             <>Off: messages go to customers</>
           )}
         </Row>
-        <Row label="Webhook" ok={setup.whatsappSecret}>
+        {setup.provider !== "360dialog" && <Row label="Webhook" ok={setup.whatsappSecret}>
           <div>Callback URL: {code(setup.webhookUrl)}</div>
           <div className="mt-1">Verify token: {setup.verifyToken ? code(setup.verifyToken) : <>set {code("WHATSAPP_APP_SECRET")} first</>}</div>
           <div className="mt-1 text-xs text-fg-muted">In the Meta app → WhatsApp → Configuration, subscribe to “messages”.</div>
-        </Row>
+        </Row>}
         <Row label="Template" ok={undefined}>
           {code(setup.template)} · body {"{{1}}"} first name, {"{{2}}"} items, {"{{3}}"} address, {"{{4}}"} total · buttons Confirm / Cancel
         </Row>
