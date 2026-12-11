@@ -14,6 +14,7 @@ import {
   IconSettings,
   IconTag,
   IconTruck,
+  IconWallet,
   IconX,
 } from "./icons";
 
@@ -21,6 +22,7 @@ import {
 const NAV: { href: string; label: string; Icon: (p: { className?: string }) => React.ReactNode }[] = [
   { href: "/", label: "Today", Icon: IconHome },
   { href: "/orders", label: "Orders", Icon: IconTruck },
+  { href: "/accounting", label: "Accounting", Icon: IconWallet },
   { href: "/purchase", label: "Purchase", Icon: IconCamera },
   { href: "/products", label: "Products", Icon: IconBox },
   { href: "/market", label: "Market price", Icon: IconTag },
