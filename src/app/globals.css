@@ -87,9 +87,9 @@ bdi,
   text-align: left;
 }
 
-/* Room for the bottom tab bar and the iPhone home indicator. */
+/* Room at the bottom for the iPhone home indicator. */
 .pb-safe {
-  padding-bottom: calc(5.5rem + env(safe-area-inset-bottom));
+  padding-bottom: calc(3rem + env(safe-area-inset-bottom));
 }
 .bottom-safe {
   padding-bottom: env(safe-area-inset-bottom);

@@ -102,6 +102,11 @@ export const IconMinus = (p: P) => (
     <path d="M5 12h14" />
   </Svg>
 );
+export const IconMenu = (p: P) => (
+  <Svg {...p}>
+    <path d="M4 7h16M4 12h16M4 17h16" />
+  </Svg>
+);
 export const IconX = (p: P) => (
   <Svg {...p}>
     <path d="M6 6l12 12M18 6 6 18" />

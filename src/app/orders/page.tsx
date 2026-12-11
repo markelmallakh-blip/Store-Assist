@@ -154,7 +154,7 @@ export default function OrdersPage() {
           {shown.length === 0 ? (
             <Empty title={data.items.length ? "No orders match" : "No orders in this period"} />
           ) : (
-            <div className="grid gap-3 lg:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
               {shown.map((item) => (
                 <OrderCard
                   key={item.orderId}
@@ -236,7 +236,7 @@ function OrderCard({
   const lastReply = r?.replies[r.replies.length - 1];
 
   return (
-    <Card className="flex flex-col p-3.5">
+    <Card className="flex min-w-0 flex-col p-3.5">
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
